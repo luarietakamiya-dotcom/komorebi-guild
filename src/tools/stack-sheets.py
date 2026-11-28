@@ -15,8 +15,9 @@ SIZE = 32
 COLUMNS = 8
 LAYERS = dict(shusai=32, yuria=32, riina=32, yukina=32, jobava=32, tanaka=32, shiina=32, goto=32, meniya=32,
               mina=32, shion=32, gald=32, toto=32, popo=32, boar=24,
-              goblin=22, orc=30, bandit=32, shell=18, moth=24, crystal=28, warden=32, ram=32)
-MONSTER_SHEETS = {"goblin", "orc", "bandit", "shell", "moth", "crystal", "warden", "ram"}
+              goblin=22, orc=30, bandit=32, shell=18, moth=24, crystal=28, warden=32, ram=32,
+              kilnkeeper=32, starwyrm=32)
+MONSTER_SHEETS = {"goblin", "orc", "bandit", "shell", "moth", "crystal", "warden", "ram", "kilnkeeper", "starwyrm"}
 
 # Shadow, midtone and sunlit swatches sampled visually from the guild portraits.
 SWATCHES = {
@@ -521,7 +522,34 @@ def ram(v):
     v.twig((0, 6, 21), (0, 11, 31), 4, .85, "iron")
 
 
+def kilnkeeper(v):
+    for side in (-1, 1):
+        v.twig((side*4, 0, 12), (side*5, 1, 1), 3.6, 2.9, "iron")
+        v.twig((side*7, 0, 19), (side*10, 2, 10), 4, 3, "copper")
+        v.twig((side*5, -2, 19), (side*6, -2, 30), 3, 2, "ink")
+    v.oval((0, 0, 16), (8, 6, 9), "iron")
+    v.oval((0, 5, 16), (4, 2, 5), "orange")
+    v.oval((0, 1, 24), (5, 4, 4), "copper")
+    v.oval((0, 4, 25), (3, 2, 1), "gold")
+
+
+def starwyrm(v):
+    v.twig((0, -14, 2), (0, 0, 10), 2, 5, "navy")
+    v.oval((0, -1, 11), (5.5, 8, 7), "navy")
+    for side in (-1, 1):
+        v.twig((side*3, 0, 9), (side*5, 3, 1), 2.6, 1.8, "navy")
+        v.twig((side*3, -1, 14), (side*12, -4, 25), 3.2, .9, "lilac")
+        v.twig((side*12, -4, 25), (side*9, -9, 13), 1, 2.4, "plum")
+        v.twig((side*9, -9, 13), (side*3, -1, 14), 2.4, 3, "plum")
+    v.twig((0, 3, 13), (0, 6, 23), 4, 3, "blue")
+    v.oval((0, 8, 24), (4.5, 6, 3.6), "navy")
+    for side in (-1, 1):
+        v.twig((side*2, 6, 26), (side*4, 3, 31), 1.6, .7, "gold")
+        v.oval((side*3, 10, 25), (1.1, 1.6, 1.2), "gold")
+
+
 AUTHORS = dict(shusai=shusai, yuria=yuria, riina=riina, yukina=yukina, jobava=jobava, tanaka=tanaka,
+               kilnkeeper=kilnkeeper, starwyrm=starwyrm,
                goblin=goblin, orc=orc, bandit=bandit, shell=shell, moth=moth, crystal=crystal, warden=warden, ram=ram,
                shiina=shiina, goto=goto, meniya=meniya, mina=mina, shion=shion, gald=gald, toto=toto, popo=popo, boar=boar)
 

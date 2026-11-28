@@ -962,7 +962,26 @@ const Guild = (() => {
     archive: {distance:3, name:"星灯りの大書庫", level:3, floors:8, lanes:4, pattern:"交差する回廊", requires:"canal",
       landmarks:["螺旋階段", "薬師の書架", "番獣の抜け穴", "封印書庫", "星図の小箱"]},
     spire: {distance:4, name:"霜天の観星塔", level:4, floors:9, lanes:4, pattern:"外階段が結ぶ九層の観測所",
-      landmarks:["凍った踊り場","霜花の温室","番獣のねぐら","観測回廊","暦師の道具箱","空中歩廊","風見の間","月晶の保管室"]}
+      landmarks:["凍った踊り場","霜花の温室","番獣のねぐら","観測回廊","暦師の道具箱","空中歩廊","風見の間","月晶の保管室"]},
+    caldera: {distance:5, name:"紅蓮の鋳造殿", level:5, rank:3, floors:4, requires:"spire", material:"emberglass",
+      pattern:"溶鉱炉の両岸が炉心で合流する。灰の祭壇は恒常の呪い、崩れた鋳型は欠損の危険。最奥の炉守との戦闘は必須",
+      rooms:{
+        gate:room("火口の桟橋","fork",1,8,50,["herbs","sentry"]),
+        herbs:room("火口ヨモギの岸","herb",2,32,20,["kiln"]),
+        sentry:room("鉱滓の番小屋","fight",2,32,75,["kiln"]),
+        kiln:room("灰の祭壇","passage",3,54,50,["heart"]),
+        heart:room("鋳型が崩れる炉心","fight",4,76,50,["home"]),
+        home:room("熔岩橋の出口","exit",0,92,50)}},
+    eclipse: {distance:6, name:"無明の星喰宮", level:6, rank:4, floors:5, requires:"caldera", material:"nightstone",
+      pattern:"黒曜の刃を越え、門衛と星喰竜の連戦へ。上位装備と回復手段を整えたい。瀕死の累積や罠による死亡に注意",
+      rooms:{
+        gate:room("宵の参道","fork",1,8,50,["herbs","vault"]),
+        herbs:room("月草の庭","herb",2,30,20,["blades"]),
+        vault:room("落星の宝庫","treasure",2,30,75,["blades"]),
+        blades:room("黒曜の刃廊","passage",3,49,50,["guard"]),
+        guard:room("蝕の門衛","fight",4,64,50,["throne"]),
+        throne:room("星のない玉座","fight",5,79,50,["home"]),
+        home:room("夜明けの門","exit",0,92,50)}}
   };
   function makeFloors(d) {
     const rooms = {};
@@ -1228,7 +1247,7 @@ const Guild = (() => {
   const rankLabel = (s,n = 0) => s.ranks.names[n] ?? "第" + (n+1) + "階級（設定で段の追加が必要）";
   const qualifies = (s,p,n = 0) => !!p && Math.min(p.rank,s.ranks.names.length-1) >= n;
   const partyQualifies = (s,ids,n) => ids.length > 0 && ids.every(id => qualifies(s,person(s,id),n));
-  const dungeonRank = id => dungeons[id].level - 1;
+  const dungeonRank = id => dungeons[id].rank ?? dungeons[id].level - 1;
   function setRankPolicy(s, names, focus, strictness) {
     check(Array.isArray(names) && names.length && names.every(n => typeof n === "string" && n.trim()),
       "階級名を低い順に1行ずつ入力してください。");
@@ -1243,7 +1262,7 @@ const Guild = (() => {
     {name:"D", points:8, members:1, score:25, quest:"waystation"},
     {name:"C", points:20, members:2, score:40, quest:"townworks"}
   ];
-  const featValues = {clear:5, boss:6, repel:4, raidBoss:6, exam:3};
+  const featValues = {clear:5, boss:6, repel:4, raidBoss:6, exam:3, deepBoss:12, starThrone:24, grandHunt:32};
   const seniorRank = 2;
   function recordFeat(s, kind, message, week = s.week) {
     s.guildProgress.feats.unshift({week, kind, message, points:featValues[kind]});
@@ -1445,7 +1464,7 @@ const Guild = (() => {
       if (p.mission || p.injury || s.raids?.active || s.raids?.warning?.assignments?.[p.id]) continue;
       const eligible = postedQuests(s,false).filter(id => qualifies(s,p,quests[id].rank));
       const quest = eligible[Math.floor(Math.random()*eligible.length)];
-      const dungeon = Object.keys(dungeons).filter(id => dungeonOpen(s,id) && qualifies(s,p,dungeonRank(id))).at(-1);
+      const dungeon = Object.keys(dungeons).filter(id => !dungeons[id].material && dungeonOpen(s,id) && qualifies(s,p,dungeonRank(id))).at(-1);
       p.mission = {week:s.week, quest, dungeon};
       changed = true;
     }
@@ -1558,6 +1577,7 @@ const Guild = (() => {
     restoreWorkshops(s);
     restoreRaids(s);
     restoreGuildRegister(s);
+    restoreEndgame(s);
     return s;
   }
   const check = (condition, message) => { if (!condition) throw new Error(message); };
@@ -1810,6 +1830,7 @@ const Guild = (() => {
     }
     restoreDiscoveries(s);
     restoreGuildProgress(s);
+    restoreEndgame(s);
     discoverByGrade(s);
     expireCalls(s);
     applyReadyFormations(s);
@@ -2098,6 +2119,7 @@ const Guild = (() => {
       dungeons[t.dungeon].name + " 第" + n.depth + "層「" + n.name + "」に初到達。", {depth:n.depth, dungeon:t.dungeon});
   }
   function depart(s, team = s, plan = team, paced = false) {
+    check(!s.endgame.hunt?.teams.includes(partyNumber(s,team)), "合同討伐の参加を取り消すと通常の遠征に出発できます。");
     check(!s.town.repairs?.hall,"ギルドホールの修理が終わるまで新規出発は休止します。");
     check(team.leaveWeek !== s.week, "休暇中の隊は翌週まで出発できません。");
     prep(team);
@@ -2203,14 +2225,18 @@ const Guild = (() => {
     bandit:{name:"盗賊団員", hp:22, atk:28, def:5, spd:12, captor:true, note:"素早く動き、残りMPの多い術者を優先して襲う。"},
     shell:{name:"水鏡ガメ", hp:31, atk:20, def:12, spd:5, note:"硬い甲羅にこもり、HPが半分以下になると一度だけ6回復する。"},
     moth:{name:"星粉ガ", hp:15, atk:16, def:3, spd:17, note:"先手を取りやすい。鱗粉で攻撃した相手のMPを2奪う。"},
-    ram:{name:"鉄冠の破城獣", hp:54, atk:42, def:12, spd:7, boss:true, note:"襲撃の大将。接近した防衛施設に鉄冠を叩きつけ、追加で6の損傷を与える。"}
+    ram:{name:"鉄冠の破城獣", hp:54, atk:42, def:12, spd:7, boss:true, note:"襲撃の大将。接近した防衛施設に鉄冠を叩きつけ、追加で6の損傷を与える。"},
+    kilnkeeper:{name:"熔鉄の炉守", hp:235, atk:48, def:24, spd:9, boss:true, note:"厚い装甲で長期戦に持ち込み、弱った仲間を毎回狙う。速攻か、盾役のかばうが有効。"},
+    starwyrm:{name:"星喰竜", hp:690, atk:84, def:47, spd:21, boss:true, spell:"蝕の息吹", note:"詠唱の次の手番に息吹を放つ。精神と防御に優れた盾役が仲間を守れる。10ラウンドで退路が閉じる。"}
   };
   const dungeonPacks = {
     hollow:[[],["boar"],[]],
     canal:[["goblin","goblin"],["orc"],["bandit"],["shell"],["warden"]],
     mine:[["bandit"],["crystal"],["bandit","bandit"],["shell"],["orc","crystal"],["warden"]],
     archive:[["moth"],["bandit","moth"],["orc"],["goblin","goblin"],["shell"],["crystal","moth"],["orc","moth"],["warden"]],
-    spire:[["moth","moth"],["shell","moth"],["crystal","crystal"],["bandit","moth"],["orc","shell"],["orc","orc"],["crystal","shell"],["orc","moth","moth"],["warden"]]
+    spire:[["moth","moth"],["shell","moth"],["crystal","crystal"],["bandit","moth"],["orc","shell"],["orc","orc"],["crystal","shell"],["orc","moth","moth"],["warden"]],
+    caldera:[[],["crystal","shell"],[],["kilnkeeper"]],
+    eclipse:[[],[],[],["kilnkeeper","moth"],["starwyrm"]]
   };
   function encounterKinds(dungeon,node,policy) {
     if (dungeon === "moss") return node === "vein" && policy === "bold" ? ["boar","crystal"] : ["boar"];
@@ -2503,6 +2529,15 @@ const Guild = (() => {
     const defeated = f.enemies.map(e => foes[e.kind].name).join("と");
     for (const u of t.unit.filter(u => u.state === "ok")) record(person(s,u.id),s.week,tripRooms(t)[t.node].name + "で" + defeated + "を討伐。");
     log(t,"勝利。鉱石2個を回収。");
+    const deep = dungeons[t.dungeon];
+    if (deep.material && tripRooms(t)[t.node].depth === deep.floors) {
+      const material = deep.material;
+      s.endgame.materials[material]++;
+      log(t,defeated+"から"+rareMaterials[material]+"を1個入手。ギルド倉庫へ。");
+      recordFeat(s,material === "nightstone" ? "starThrone" : "deepBoss",deep.name+"の"+defeated+"を討伐");
+      if (material === "nightstone") findRelic(s,team,"starcrown",defeated);
+      checkGuildPromotion(s);
+    }
     if (f.enemies.some(e => e.kind === "warden")) {
       findRelic(s,team,"tusk",foes.warden.name);
       recordFeat(s,"boss",dungeons[t.dungeon].name+"の"+foes.warden.name+"を討伐");
@@ -2511,7 +2546,8 @@ const Guild = (() => {
   }
   const relics = {
     tide:{name:"蒼潮の羅針盤",mark:"🧭",slot:"charm",effects:{hp:8,spd:3}},
-    tusk:{name:"晶角の双月刃",mark:"🌙",slot:"weapon",effects:{atk:9,def:2}}
+    tusk:{name:"晶角の双月刃",mark:"🌙",slot:"weapon",effects:{atk:9,def:2}},
+    starcrown:{name:"夜明けの星冠",mark:"✧",slot:"charm",effects:{hp:32,atk:12,spd:7}}
   };
   function findRelic(s,team,id,source) {
     if (s.equipment.some(item => item.relic === id)) return;
@@ -2526,6 +2562,8 @@ const Guild = (() => {
     transfer:"転送の罠", gas:"捕縛のガス室", blast:"爆裂の仕掛け", confiscate:"没収の間",
     monster:"モンスターハウス", tentacle:"触手トラップ"};
   const trapAt = (dungeon,id) => {
+    if (dungeon === "caldera") return {kiln:"altar",heart:"crush"}[id];
+    if (dungeon === "eclipse") return {vault:"blast",blades:"blade",throne:"altar"}[id];
     if (dungeon === "moss") return;
     const [floor,room] = id.split("-");
     if (dungeon === "archive" && room === "gallery" && Number(floor)%3 === 1) return "transfer";
@@ -2721,7 +2759,6 @@ const Guild = (() => {
     t.path.push(t.node);
     t.steps++;
     for (const u of t.unit) recordDepth(person(s,u.id), t, s.week);
-    traceDungeon(s,t);
     traceDungeon(s,t);
     const n = tripRooms(t)[t.node];
     const trap = trapAt(t.dungeon,t.node);
@@ -2924,6 +2961,7 @@ const Guild = (() => {
         partyCosts:(t.partyPaid || 0)-partyRefund, walletSurplus }, quote: a,
       sold: 0, donated: 0, returnedGold: guildGold(s), returnedWallet:team.wallet });
     if (s.history[0].cleared) recordFeat(s,"clear",dungeons[t.dungeon].name+"を踏破");
+    if (result.cleared && t.dungeon === "caldera") scheduleHunt(s);
     checkGuildPromotion(s);
     applyReadyFormations(s);
   }
@@ -3065,6 +3103,10 @@ const Guild = (() => {
       if (team.phase !== "prep" || team.decisionWeek === s.week || !team.party.length) continue;
       const members = team.party.map(id => person(s,id)), leader = person(s,team.leader);
       if (!leader) continue;
+      if (s.endgame.hunt?.teams.includes(partyNumber(s,team))) {
+        plans.push({team,message:leader.name+"より「合同討伐に備え、町で待機します。」"});
+        continue;
+      }
       if (team.pendingFormation || team.party.some(id => reservedBy(s,id,team))) {
         plans.push({team,message:leader.name+"より「予約編成が整うまで町で待機します。」"});
         continue;
@@ -3079,7 +3121,8 @@ const Guild = (() => {
         plans.push({team,leave:true,message:leader.name+"より「"+rest+"」"});
         continue;
       }
-      const destinations = Object.keys(dungeons).filter(id => dungeonOpen(s,id) && partyQualifies(s,team.party,dungeonRank(id)));
+      const destinations = Object.keys(dungeons).filter(id => (!dungeons[id].material || id === team.dungeon) &&
+        dungeonOpen(s,id) && partyQualifies(s,team.party,dungeonRank(id)));
       if (priority === "depth") destinations.sort((a,b) => dungeons[b].floors-dungeons[a].floors);
       else destinations.sort((a,b) => Number(b === team.dungeon)-Number(a === team.dungeon));
       const ore = materialAvailable(s,"ore"), herb = materialAvailable(s,"herb");
@@ -3138,6 +3181,131 @@ const Guild = (() => {
     }
     s.clock.dispatchedWeek = s.week;
     return changed;
+  }
+  const rareMaterials = {emberglass:"炉心の紅晶", nightstone:"蝕の星石", scale:"天鯨の銀鱗"};
+  const deepRecipes = {
+    emberblade:{name:"紅晶の鍛剣", slot:"weapon", effects:{atk:17,spd:2}, cost:{emberglass:1}},
+    kilnaegis:{name:"熔鉄の大鎧", slot:"armor", effects:{hp:32,def:15}, cost:{emberglass:2}},
+    skybell:{name:"銀鱗の護符", slot:"charm", effects:{hp:26,def:8,spd:5}, cost:{scale:1}},
+    nightlance:{name:"蝕星の長槍", slot:"weapon", effects:{atk:32,def:6}, cost:{emberglass:1,nightstone:1}}
+  };
+  function forgeDeepGear(s,key,team = s) {
+    const recipe = deepRecipes[key], owner = partyNumber(s,team);
+    check(Object.hasOwn(deepRecipes,key) && (!team || owner) && team?.phase !== "explore","ギルドか在町の隊と鍛造品を選んでください。");
+    check(!workshopClosed(s,"hall"),"トトの工房の再開を待ってください。");
+    const stock = s.endgame.materials;
+    check(Object.entries(recipe.cost).every(([id,n]) => stock[id] >= n),"専用素材が足りません。");
+    for (const [id,n] of Object.entries(recipe.cost)) stock[id] -= n;
+    s.equipment.push({name:recipe.name,slot:recipe.slot,effects:{...recipe.effects},quality:5,shopId:"hall",owner,wearer:null});
+  }
+  const huntBoss = {name:"嵐渡りの天鯨",hp:1450,atk:56,def:32,rounds:6,gold:1200,rank:3};
+  function restoreEndgame(s) {
+    s.endgame ??= {materials:{emberglass:0,nightstone:0,scale:0},hunt:null,nextWeek:0,reports:[]};
+    scheduleHunt(s);
+  }
+  function scheduleHunt(s) {
+    const e = s.endgame;
+    if (e.hunt && s.week > e.hunt.due) {
+      e.reports.unshift({week:e.hunt.due,missed:true});
+      e.hunt = null;
+    }
+    if (!e.hunt && s.week >= e.nextWeek && dungeonOpen(s,"eclipse")) {
+      e.hunt = {due:s.week+2,teams:[]};
+      e.nextWeek = e.hunt.due+4;
+    }
+  }
+  function selectHuntTeam(s,number) {
+    const event = s.endgame.hunt, team = parties(s)[number-1];
+    check(event && Number.isInteger(number) && team,"現在の合同討伐と参加隊を確認してください。");
+    if (event.teams.includes(number)) {
+      event.teams = event.teams.filter(id => id !== number);
+    } else {
+      check(partyQualifies(s,team.party,huntBoss.rank),"編成した隊員全員に必要階級が必要です。");
+      event.teams.push(number);
+      delete team.questOffer;
+    }
+  }
+  function huntReadiness(s,team) {
+    if (team.phase !== "prep" || team.pendingFormation) return "帰還・編成の完了待ち";
+    if (!partyQualifies(s,team.party,huntBoss.rank)) return "隊員の階級不足";
+    if (team.leaveWeek === s.week || team.party.some(id => {
+      const p = person(s,id);
+      return !available(s,p) || !currentHP(s,p) || awayMember(s,id) || reservedBy(s,id,team);
+    })) return "隊員が休暇・療養・他隊の任務中";
+    if (s.raids.active || team.party.some(id => s.raids.warning?.assignments?.[id])) return "町の防衛中";
+    return "";
+  }
+  function launchHunt(s) {
+    const e = s.endgame, event = e.hunt;
+    check(event && s.week === event.due,"天鯨が到着する週に出撃してください。");
+    check(event.teams.length >= 2,"合同討伐には2隊以上の参加が必要です。");
+    const groups = event.teams.map(number => {
+      const team = parties(s)[number-1], issue = huntReadiness(s,team);
+      check(!issue,team.partyProfile.name+"："+issue);
+      const units = team.party.map(id => {
+        const p = person(s,id);
+        return {p,hp:currentHP(s,p),mp:currentMP(p)};
+      });
+      return {team,number,units,damage:0};
+    });
+    let hp = huntBoss.hp;
+    const rounds = [];
+    for (let round = 1; round <= huntBoss.rounds && hp > 0; round++) {
+      let volley = 0;
+      for (const group of groups) {
+        const active = group.units.filter(u => u.hp > 0);
+        for (const u of active) {
+          const heal = skillBonus(u.p,"heal",round);
+          const patient = active.filter(a => a.hp < outfittedStat(s,a.p,"hp")/2).sort((a,b) => a.hp-b.hp)[0];
+          if (heal && patient && u.mp >= 2) {
+            patient.hp = Math.min(outfittedStat(s,patient.p,"hp"),patient.hp+heal);
+            u.mp -= 2;
+            continue;
+          }
+          const bonus = u.mp >= 2 ? skillBonus(u.p,"atk",round) : 0;
+          if (bonus) u.mp -= 2;
+          const hit = damage(outfittedStat(s,u.p,"atk")+bonus,s.wielder === u.p.id ? bladeMultiplier(s.weaponQuality) : 1,huntBoss.def);
+          group.damage += hit;
+          volley += hit;
+        }
+      }
+      hp = Math.max(0,hp-volley);
+      rounds.push({damage:volley,hp});
+      if (!hp || !volley) break;
+      for (const {units,team} of groups) {
+        const active = units.filter(u => u.hp > 0);
+        const front = active.find(u => u.p.id === team.leader) || active[0];
+        for (const u of round % 3 === 0 ? active : front ? [front] : []) {
+          u.hp = Math.max(0,u.hp-damage(huntBoss.atk,1,outfittedStat(s,u.p,"def")+skillBonus(u.p,"def",round)));
+        }
+      }
+    }
+    const won = hp === 0;
+    const report = {week:s.week,won,hp,rounds,parties:[]};
+    for (const {team,number,units,damage} of groups) {
+      team.decisionWeek = s.week;
+      report.parties.push({number,name:team.partyProfile.name,damage,fallen:units.filter(u => !u.hp).map(u => u.p.name)});
+      for (const {p,hp,mp} of units) {
+        p.missingHP = outfittedStat(s,p,"hp")-hp;
+        p.spentMP = maxMP(p)-mp;
+        p.readyWeek = Math.max(p.readyWeek,s.week+(hp ? 1 : 3));
+        if (!hp) {
+          p.injury = {kind:"天鯨戦での骨折",readyWeek:p.readyWeek};
+          queueNotice(s,"injury",p,p.name+"は合同討伐で骨折。第"+p.readyWeek+"週まで療養。");
+        }
+        record(p,s.week,huntBoss.name+"の合同討伐に参加し、"+(won ? "撃破した。" : "撤退した。")+(hp ? "" : "骨折のため療養。"));
+      }
+    }
+    if (won) {
+      s.gold += huntBoss.gold;
+      e.materials.scale += 2;
+      s.metrics[0] = boundedScore(s.metrics[0]+8);
+      recordFeat(s,"grandHunt",groups.length+"隊が協力して"+huntBoss.name+"を撃破");
+      checkGuildPromotion(s);
+    }
+    e.reports.unshift(report);
+    e.hunt = null;
+    return report;
   }
   // Each stop is on a painted road. The optional site borders that stretch of road.
   const raidRoads = {
@@ -3706,6 +3874,7 @@ const Guild = (() => {
       delete team.questOffer;
     }
     s.week++;
+    scheduleHunt(s);
     for (const p of [...s.roster,...s.alumni.filter(p => p.departure.kind === "retired")]) finishRecovery(p,s.week);
     advanceAges(s);
     growFamilies(s);
@@ -3733,6 +3902,7 @@ const Guild = (() => {
   return { tierNames, tierLevels, treeJobs, jobName, promotionStatus, variantJob, variantJobs, hairColors, characterArt, editCustomAppearance, defenseSpots, allPlots, plotCapacity, pairedPads, defenseCenter, defenseTypes, defenseStats, defenseOptions, improveDefense, guardPosts, guardPost, assignGuard, terrainAt, partyWalletCap, dispatchRescue, rescueGrace, fitWeek, prosthesisQuality, landmarks, landmarkPrice, buildLandmark, deathThreshold, debuffs, prosthesisBonus, treatDebuff, cureCost, limbCost, craftSupport, salePrice, canDetectTrap, luckyWeek, surveyDungeon, affinity, giftCost, canGift, giveGift, canMarry, marry, spouseOf, childStage, learnableSkills, yearLengths, setYearLength, calendarDate, species, entryTraining, weeksPerYear, ageYears, growthRate, abilityPower, spellDefense, inheritSpecies, welcomeChild, enlistChild, craftBonus, artisanName, guildStanding, seniorRank, guildGold, balance, bladeMultiplier, materialAvailable, expeditionFunds, supplyPower, outerPlots, territoryPlots, raidRoads, approaches, territoryRoads, raidRoute, roadNames, raidBeat, raidDefenders, raidPost, raidRecall, repairQuote, startRepair, rankName, rankLabel, partyQualifies, dungeonRank, examFocuses, examLines, examStatus, takeExam, fame, uniqueGuests, visitorList, scoutStatus, scout, offers, collectMarket,
     questKinds, questRulesFor, setQuestRules, replyQuestOffer, priorities, departureDelay, deathLimit, lossPenalty, knownPerson, currentHP, currentMP, maxMP, setPriority, morningPlans, holdDeparture, takeLeave, retire,
     gambitLimit, conditions, actions, actionList, targets, subjects, foes, setGambits, preset, conditionLabel, advanceTime, weekMillis, weekSpeeds, startingJobs, abilities, skillLimit, promotionLevel, resetCost, statGains, freePoints, spentPoints, allocate, resetAllocation, learnAbility, promote, deepest,
+    rareMaterials, deepRecipes, forgeDeepGear, huntBoss, selectHuntTeam, huntReadiness, launchHunt,
     dungeons, dungeonOpen, encounterKinds, tripRooms, nextRoom, shopTypes, shopRanks, effectNames, materialStock, skillStatus, learnSkill, resetSkills, recipeRequirement, deliverMaterial,
     orderQuote, placeOrder, wearOrder, outfittedStat, emergencyParty, maxParties, parties, partyNumber, anyAway, weekStarted, unlockCost, unlockParty, restore, reportFor, postedQuests, claimed, awayMember, plots, plotForSite, buildings, buildingCatalog, commercialBuildings, tourismReport, townPrice, build, townTotals, facilityTotals, facilityEffects, facilityEffectText, moraleMultiplier, jobs, traits, policies, items, quests, nodes, enemy, tones, initial, person, stat, recruit, hireCost,
     payroll, available, damage, speak, chatterLine, chatterRates, formalName, familiarName, nameLimits, setCharacterNames, setQuest, configure, saveFormation, reservedBy, waitsForReturn, hire, register, estimate, depart, step, choices, reply,

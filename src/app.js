@@ -455,7 +455,7 @@ function mailbox() {
     ${promotions.map(e => `<p><small>第${e.week}週</small>　${esc(e.message)}</p>`).join("")}</section>` : "";
   return '<p class="pane-intro">隊から届いた相談に返信できます。</p>' +
     (teams().filter(team => team.questOffer).map(questOfferLetter).join("") + pending.join("") || '<p class="fine">返信を待っている隊はありません。</p>') +
-    (pending.length ? waitUntilNextWeek() : "") + teams().map(rescueNotice).join("") + discoveryLetters(false) + guildMail + raidBulletin() + specialVisitLetters(false) + morningLetters(false) +
+    (pending.length ? waitUntilNextWeek() : "") + teams().map(rescueNotice).join("") + discoveryLetters(false) + guildMail + huntBulletin() + raidBulletin() + specialVisitLetters(false) + morningLetters(false) +
     (archive.length ? `<details class="rules"><summary>${archiveTitle}（${archive.length}件）</summary><ul>${archive.join("")}</ul></details>` : "");
 }
 function hall() {
@@ -781,10 +781,22 @@ function partyInventory() {
     ${supplyList(team.bag)}${equipmentList(team) || '<p class="fine">隊の装備品なし</p>'}
     ${state.weapon && state.weaponOwner === state.selectedParty ? bladeSelect() : ""}</details>`;
 }
+function deepForge() {
+  if (!g.dungeonOpen(state,"caldera")) return "";
+  const stock = state.endgame.materials;
+  const rows = Object.entries(g.deepRecipes).map(([key,recipe]) => {
+    const costs = Object.entries(recipe.cost);
+    const ready = buyer()?.phase !== "explore" && costs.every(([id,n]) => stock[id] >= n);
+    return `<li><b>${recipe.name}</b> ・ ${effectText(recipe.effects)}<br>${costs.map(([id,n])=>g.rareMaterials[id]+" ×"+n+"（所持 "+stock[id]+"）").join(" ／ ")}
+      ${action("forge-deep","鍛造","btn",`data-id="${key}" ${ready ? "" : "disabled"}`)}</li>`;
+  });
+  return `<section class="panel padded">${title("hammer","討伐素材の鍛造")}<p>ボスが落とした素材を使い、選んだ受取先の装備を作ります。</p><ul>${rows.join("")}</ul></section>`;
+}
 function stockPanel() {
   const stock = key => g.materialAvailable(state,key);
   return `<section class="panel padded">${title("bag","ギルド倉庫")}
     ${Object.entries(g.items).map(([key,it])=>`<div class="stock-row">${asset(key)}<div><b>${it.name} ×${stock(key)}</b><small>売値 ${g.salePrice(state,key)} G / 個</small></div>${action("sell","1個売る","btn",`data-id="${key}" ${stock(key)?"":"disabled"}`)}</div>`).join("")}
+    ${g.dungeonOpen(state,"caldera") ? `<p>討伐素材　${Object.entries(g.rareMaterials).map(([id,name])=>name+" ×"+state.endgame.materials[id]).join(" ／ ")}　${action("open-shop","トトに鍛造を頼む","text-btn",'data-id="hall"')}</p>` : ""}
     <div class="stock-choice">${action("donate",state.research?"鉱石研究は完了":"鉱石1個をトトに卸す","btn wide",!state.town.repairs.hall&&!(state.town.smithReadyWeek>state.week)&&stock("ore")&&!state.research?"":"disabled")}<small>研究完成後、準備中に武器を80Gで購入可</small></div></section>`;
 }
 let activeShop = null, shopView = "orders", recipeId, finishId, buyerNumber = 0;
@@ -869,7 +881,7 @@ function shopOrders(shop, type) {
     ${action("place-order",quote.name+"を注文","primary wide",owner?.phase !== "explore" && funds>=quote.fee && shopStock(type)>=quote.cost?"":"disabled")}
     ${action("purchase-order",`素材込みで購入 ・ ${quote.price} G`,"btn wide",owner?.phase !== "explore" && funds>=quote.price?"":"disabled")}</section>
     <section class="panel padded">${title("bag",type.slot?"仕立てた装備":"補給品")}${stock || '<p class="fine">注文した装備はここで冒険者に渡せます。</p>'}</section>
-    ${activeShop==="hall" ? legacyBlade() : ""}`;
+    ${activeShop==="hall" ? deepForge() + legacyBlade() : ""}`;
 }
 function shopPanel() {
   const shop = state.town.workshops[activeShop], type = g.shopTypes[shop.type];
@@ -914,6 +926,7 @@ function journalPage() {
   return '<p class="pane-intro">遠征の判断と、仲間が持ち帰った成果の記録。</p>'+
     (state.town.taxHistory.length ? `<details class="panel archive"><summary>週ごとの観光・税収</summary><ul>${state.town.taxHistory.map(r =>
       `<li><b>第${r.week}週　ギルド金庫 ＋${r.total} G</b><br>${tourismDetails(r)}</li>`).join("")}</ul></details>` : "") +
+    state.endgame.reports.map(huntReport).join("") +
     state.raids.reports.map(r => `<details class="panel archive"><summary>第${r.week}週の町の防衛</summary><p>${raidReport(r)}</p></details>`).join("") +
     state.milestones.map(e => `<p class="panel padded">第${e.week}週　${esc(e.message)}</p>`).join("") +
     state.alumni.slice().reverse().map(p => `<details class="panel archive"><summary>第${p.departure.week}週　${esc(p.departure.message)}</summary>
@@ -1130,6 +1143,29 @@ function raidScouting(warning) {
   const kinds = [...new Set(warning.kinds)].filter(kind=>warning.observed || !g.foes[kind].boss);
   return kinds.length ? "<p>目撃情報　"+kinds.map(kind=>g.foes[kind].name).join("・")+"。</p>" : "";
 }
+function huntReport(r) {
+  const outcome = r.missed ? "見送り" : r.won ? "撃破" : "撤退";
+  return `<details class="panel padded"><summary>第${r.week}週　天鯨の合同討伐 ・ ${outcome}</summary>${r.missed ? "天鯨は雲海へ去りました。" :
+    `<p>${r.won ? "報酬　"+g.huntBoss.gold+" G・天鯨の銀鱗 ×2。ギルド偉業＋32点、名声＋8。" : "天鯨の残りHP "+r.hp+"。討伐報酬はありません。"}
+    </p><ul>${r.parties.map(p=>`<li>${esc(p.name)}　総攻撃量 ${p.damage} ・ ${p.fallen.length ? "負傷："+p.fallen.map(esc).join("・") : "全員生還"}</li>`).join("")}</ul>
+    <p>各ラウンド後の天鯨のHP　${r.rounds.map(x=>x.hp).join(" → ")}</p>`}</details>`;
+}
+function huntBulletin() {
+  const {hunt,reports,nextWeek} = state.endgame;
+  if (!hunt) return reports.length ? huntReport(reports[0])+`<p class="fine">次の天鯨の予兆は第${nextWeek}週。</p>` : "";
+  const due = hunt.due === state.week, boss = g.huntBoss;
+  const choices = teams().map((team,i) => {
+    const number = i+1, selected = hunt.teams.includes(number);
+    const issue = due ? g.huntReadiness(state,team) : "";
+    const label = teamName(team)+(selected ? "（参加）" : "（未参加）")+(issue ? " ・ "+esc(issue) : "");
+    return action("hunt-team",label,"btn",`data-id="${number}" aria-pressed="${selected}" ${selected || g.partyQualifies(state,team.party,boss.rank) ? "" : "disabled"}`);
+  });
+  const ready = due && hunt.teams.length >= 2 && hunt.teams.every(n=>!g.huntReadiness(state,teams()[n-1]));
+  return `<section class="raid-bulletin">${title("flag",due ? "天鯨が雲海に到着" : "雲海に天鯨の予兆")}<p>合同討伐「${boss.name}」　決行は第${hunt.due}週。隊員全員が${esc(g.rankLabel(state,boss.rank))}以上の隊を2隊以上選んでください。参加隊は通常遠征を休みます。</p>
+    <p>HP ${boss.hp} ・ ${boss.rounds}ラウンド以内に合同で撃破。天鯨は各隊のリーダーを狙い、3ラウンドごとに全員を攻撃します。HPを失った隊員は骨折します。</p>
+    <p>報酬　${boss.gold} G・天鯨の銀鱗 ×2・ギルド偉業32点</p><div class="actions">${choices.join("")}</div>
+    <p>参加 ${hunt.teams.length}隊　${action("launch-hunt",due ? "選んだ隊で討伐する" : "第"+hunt.due+"週に出撃可能","primary",ready ? "" : "disabled")}</p></section>`;
+}
 function raidBulletin() {
   const {warning,active} = state.raids;
   if (warning) return `<section class="raid-bulletin">${title("mail",warning.observed ? "天文台の襲撃予報" : "斥候からの伝書")}<p>第${warning.dueWeek ?? state.week}週、<b class="raid-days">${raidDays()}</b>日後に${g.roadNames[warning.road]}から襲撃の兆し。${warning.observed ? `敵は${warning.count}体。ヌシ${warning.boss ? "あり" : "なし"}。` : `斥候の見立ては約${warning.count}体です。`}${warning.outer ? "立体地形図で" + g.defenseSpots.filter(p=>p.road===warning.road).map(p=>p.name).join("・") + "などの防衛専用地を選べます。" : ""}</p>${raidScouting(warning)}${guardAssignments(warning)}<div class="actions">${teams().filter(team=>team.phase==="prep" && team.decisionWeek!==state.week && team.party.length).map(team=>action("hold",teamName(team)+"を町に残す","btn",`data-party="${g.partyNumber(state,team)}"`)).join("")}</div></section>`;
@@ -1155,7 +1191,7 @@ function townRaidScene() {
 function townView(people,taxes) {
   const totals = g.townTotals(state.town);
   const omen = state.town.landmark === "observatory" ? `<p class="raid-bulletin"><b>今週の星読み ・ ${g.luckyWeek(state.week) ? "吉" : "凶"}</b>　${g.luckyWeek(state.week) ? "深層の罠は静かです。宝箱では星図の導きで鉱石をもう1個拾えます。" : "深層の罠が活発です。星図を携えた隊は罠を感知できます。"}</p>` : "";
-  return (page === "town" && handbook.goalsOpen && state.week <= 4 ? starterGoals() : "") + raidBulletin() + (page === "town" ? discoveryLetters(true) : "") + specialVisitLetters(true) + omen + `<figure class="village-map">${townViewControls()}${panorama("town","円形広場にギルドホールが面する木もれびの里。空きのある区画を選ぶと建築できます。")}
+  return (page === "town" && handbook.goalsOpen && state.week <= 4 ? starterGoals() : "") + (page === "town" ? huntBulletin() : "") + raidBulletin() + (page === "town" ? discoveryLetters(true) : "") + specialVisitLetters(true) + omen + `<figure class="village-map">${townViewControls()}${panorama("town","円形広場にギルドホールが面する木もれびの里。空きのある区画を選ぶと建築できます。")}
     <figcaption>${icon("map",17)} 空きのある区画を選んで建築 <span>拡大中はドラッグで移動できます。外周の街道と防衛区画は立体地形で確認できます。</span></figcaption></figure>
     ${partyBoard(false)}<dl class="town-ledger">
       <div><dt>${icon("home",16)} 通常区画の建築数</dt><dd>${g.territoryPlots.filter(plot=>state.town.plots[plot.id]).length}<small> / ${g.territoryPlots.length} 区画</small></dd></div>
@@ -1202,7 +1238,7 @@ function render() {
   let drawer;
   if (drawerId === "hall") {
     drawer = selected().phase === "prep" ? partyBoard(true) + hall() : hall() + partyBoard(true);
-    drawer += visitorBoard() + guildCharter() + metricsPanel() + facilityList();
+    drawer += (page === "hall" ? huntBulletin() : "") + visitorBoard() + guildCharter() + metricsPanel() + facilityList();
   } else {
     drawer = ({roster,shops,mail:mailbox,history:journalPage}[drawerId])();
   }
@@ -1732,7 +1768,8 @@ function prepForm() {
   const waiting = g.waitsForReturn(state,team,draft.party);
   const reserved = draft.party.some(id => g.reservedBy(state,id,team));
   const eligible = draft.party.every(id => g.available(state,who(id)) && g.currentHP(state,who(id)) > 0);
-  const canDepart = team.phase === "prep" && team.leaveWeek !== state.week && !waiting && !reserved && !team.pendingFormation && eligible && !state.town.repairs.hall && g.partyQualifies(state,draft.party,q.rank) && g.partyQualifies(state,draft.party,g.dungeonRank(draft.dungeon));
+  const hunting = state.endgame.hunt?.teams.includes(g.partyNumber(state,team));
+  const canDepart = !hunting && team.phase === "prep" && team.leaveWeek !== state.week && !waiting && !reserved && !team.pendingFormation && eligible && !state.town.repairs.hall && g.partyQualifies(state,draft.party,q.rank) && g.partyQualifies(state,draft.party,g.dungeonRank(draft.dungeon));
   const destinations = Object.entries(g.dungeons).filter(([id])=>g.dungeonOpen(state,id)).map(([id,d])=>{
     const rank = g.dungeonRank(id);
     return `<option value="${id}" ${id===draft.dungeon?"selected":""} ${g.partyQualifies(state,draft.party,rank)?"":"disabled"}>${d.name}（${esc(g.rankLabel(state,rank))}以上）</option>`;
@@ -1743,6 +1780,8 @@ function prepForm() {
     <p aria-live="polite">${reserved ? "他隊で予約済みの冒険者を外すと保存できます。" : waiting ? "帰還後に反映 ・ 関係する隊がすべて戻ると切り替わります。" : "今すぐ反映 ・ 保存すると在町の編成が切り替わります。"}</p>
     <div class="pick-list">${state.roster.map(p=>`<label class="pick ${draft.party.includes(p.id)?"picked":""}"><input type="checkbox" data-pick="${p.id}" ${draft.party.includes(p.id)?"checked":""} ${g.reservedBy(state,p.id,team) && !draft.party.includes(p.id)?"disabled":""}>${portrait(p)}<span><b>${esc(p.name)}</b><small>${g.jobName(p.job,p.sex)} ・ ${g.traits[p.trait]} ・ ${esc(g.rankName(state,p))}</small><small data-member-status="${p.id}">${assignmentHint(p)}</small></span></label>`).join("")}</div>
     <label>行き先<select id="dungeon">${destinations}</select></label><small>依頼の必要階級：${esc(g.rankLabel(state,q.rank))}以上。隊員全員が条件を満たすと出発できます。</small>
+    ${hunting ? '<p class="warning">合同討伐の参加隊です。通常の遠征に出るにはホールで参加を取り消してください。</p>' : ""}
+    ${g.dungeons[draft.dungeon].material ? `<p class="warning">最深部のボス報酬　${g.rareMaterials[g.dungeons[draft.dungeon].material]}。罠を感知する仲間を連れていくと安全です。</p>` : ""}
     ${dungeonScouting(draft.dungeon,draft.policy)}
     ${state.town.landmark === "academy" ? `<p><b>学院の古地図</b>　最初の分岐の先は${g.surveyDungeon(state,draft.dungeon).join(" ／ ")}。</p>` : ""}
     <div class="form-pair"><label>リーダー<select id="leader">${draft.party.map(id=>`<option value="${id}" ${draft.leader===id?"selected":""}>${esc(who(id).name)}</option>`).join("")}</select></label><label>探索方針<select id="policy">${Object.entries(g.policies).map(([id,name])=>`<option value="${id}" ${draft.policy===id?"selected":""}>${name}</option>`).join("")}</select></label></div>
@@ -2079,6 +2118,13 @@ document.addEventListener("click",event=>{
         if (cmd === "pause") selected().trip.paused = !selected().trip.paused;
         else selected().trip.speed = stepSpeed() === 1 ? 2 : 1;
         break;
+      case "hunt-team": g.selectHuntTeam(state,Number(id)); break;
+      case "launch-hunt": {
+        const result = g.launchHunt(state);
+        toast(result.won ? "合同討伐に成功！ 報酬がギルドに届きました。" : "合同討伐隊が撤退しました。");
+        break;
+      }
+      case "forge-deep": g.forgeDeepGear(state,id,buyer()); toast(g.deepRecipes[id].name+"が仕上がりました。"); break;
       case "raid-recall":
         g.raidRecall(state,teams()[Number(id)-1]); surfaceEmergency(); break;
       case "upgrade-defense": case "equip-defense":

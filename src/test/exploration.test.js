@@ -1825,3 +1825,33 @@ test("ホールで共通条件を編集し、伝書箱で条件外の相談に�
   assert.equal(game.state().guildQuestRules.maxGap,0);
   assert.ok(!game.reload().state().questOffer);
 });
+
+test("終盤の工房で専用品を鍛造し、合同討伐の参加隊を町で選んで戦果を読み返せる", () => {
+  const s = Guild.initial();
+  s.gold = 18000;
+  Guild.hire(s);
+  Guild.unlockParty(s);
+  s.roster.forEach(p=>{ p.rank=4; p.level=26; p.job="bladeSaint"; p.skills=["crescent","drawCut"]; });
+  Guild.configure(s,["popo","shion"],"shion","safe",0,s.extraParties[0]);
+  s.discoveries.caldera = s.discoveries.eclipse = null;
+  s.endgame.materials.emberglass = 1;
+  let game = openGame(JSON.stringify(s));
+  assert.match(game.html("#screen"),/雲海に天鯨の予兆/);
+  game.click("open-shop","hall");
+  assert.match(game.html("#screen"),/討伐素材の鍛造/);
+  game.click("forge-deep","emberblade");
+  assert.equal(game.state().endgame.materials.emberglass,0);
+  assert.ok(game.state().equipment.some(i=>i.name==="紅晶の鍛剣" && i.owner===0));
+  game.click("nav","mail");
+  game.click("hunt-team","1");
+  game.click("hunt-team","2");
+  game = game.reload();
+  assert.deepEqual(game.state().endgame.hunt.teams,[1,2]);
+  for (let week=0; week<2; week++) { game.click("work"); game.click("do-work"); }
+  assert.match(game.html("#screen"),/天鯨が雲海に到着/);
+  game.click("launch-hunt");
+  game.click("nav","history");
+  assert.ok(game.state().endgame.reports[0].won);
+  assert.match(game.html("#screen"),/天鯨の合同討伐 ・ 撃破/);
+  assert.match(game.html("#screen"),/総攻撃量/);
+});
