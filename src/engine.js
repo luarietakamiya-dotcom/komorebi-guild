@@ -916,18 +916,21 @@ const Guild = (() => {
     const {defense, food, income, ore, strength} = facilityTotals(town);
     return {defense, food, income, ore, strength};
   }
+  const questKinds = { gather:"採取", delivery:"配達", hunt:"討伐", escort:"護衛" };
   const quests = {
-    herb: { name: "木もれびの薬草採集", item: "herb", count: 2, reward: 200, risk: "低", note: "道具屋に届ける、新鮮な薬草を集めよう。" },
-    ore: { rank:1, name: "洞窟のきらめき鉱石", item: "ore", count: 2, reward: 360, risk: "高", note: "岩場の近道で、青く光る鉱石を採ろう。" },
-    provisions: { name: "宿屋の薬草仕入れ", item: "herb", count: 3, reward: 220, risk: "低", note: "旅人のために、宿屋へ薬草を届けよう。" },
-    tools: { name: "工房の道具修理", item: "ore", count: 1, reward: 180, risk: "低", note: "修理に使う鉱石をひとつ持ち帰ろう。" },
-    garden: { name: "薬草園の植え替え", item: "herb", count: 4, reward: 260, risk: "低", note: "採集路で、薬草園に植える株を集めよう。" },
-    survey: {rank:2, name:"薬師会の標本採取", item:"herb", count:4, reward:450, risk:"中", note:"薬師会に、群生地の標本を届けよう。"},
-    vault: {rank:3, name:"王立工房の晶鉱調達", item:"ore", count:4, reward:720, risk:"高", note:"遠征装備のため、晶鉱をまとめて持ち帰ろう。"},
-    crown: {rank:4, name:"王都の秘薬調達", item:"herb", count:6, reward:900, risk:"高", note:"王都の調薬師へ、深層に育つ薬草を届けよう。"},
-    waystation: {rank:1, name:"街道の救護所へ", item:"herb", count:3, reward:320, risk:"低", note:"街道の救護所に傷薬の材料を届けよう。"},
-    townworks: {rank:2, name:"町を守る門の補修", item:"ore", count:2, reward:520, risk:"中", note:"町の門を補強する鍛冶職人に鉱石を届けよう。"},
-    order: { rank:1, name: "マルタの特別注文", item: "ore", count: 3, reward: 600, risk: "高", note: "トトの工房に、まとめて鉱石を届けよう。" }
+    herb: {kind:"gather", name: "木もれびの薬草採集", item: "herb", count: 2, reward: 200, risk: "低", note: "道具屋に届ける、新鮮な薬草を集めよう。" },
+    ore: {kind:"gather", rank:1, name: "洞窟のきらめき鉱石", item: "ore", count: 2, reward: 360, risk: "高", note: "岩場の近道で、青く光る鉱石を採ろう。" },
+    provisions: {kind:"delivery", name: "宿屋の薬草仕入れ", item: "herb", count: 3, reward: 220, risk: "低", note: "旅人のために、宿屋へ薬草を届けよう。" },
+    tools: {kind:"delivery", name: "工房の道具修理", item: "ore", count: 1, reward: 180, risk: "低", note: "修理に使う鉱石をひとつ持ち帰ろう。" },
+    garden: {kind:"gather", name: "薬草園の植え替え", item: "herb", count: 4, reward: 260, risk: "低", note: "採集路で、薬草園に植える株を集めよう。" },
+    survey: {kind:"gather", rank:2, name:"薬師会の標本採取", item:"herb", count:4, reward:450, risk:"中", note:"薬師会に、群生地の標本を届けよう。"},
+    vault: {kind:"gather", rank:3, name:"王立工房の晶鉱調達", item:"ore", count:4, reward:720, risk:"高", note:"遠征装備のため、晶鉱をまとめて持ち帰ろう。"},
+    crown: {kind:"delivery", rank:4, name:"王都の秘薬調達", item:"herb", count:6, reward:900, risk:"高", note:"王都の調薬師へ、深層に育つ薬草を届けよう。"},
+    waystation: {kind:"delivery", rank:1, name:"街道の救護所へ", item:"herb", count:3, reward:320, risk:"低", note:"街道の救護所に傷薬の材料を届けよう。"},
+    townworks: {kind:"delivery", rank:2, name:"町を守る門の補修", item:"ore", count:2, reward:520, risk:"中", note:"町の門を補強する鍛冶職人に鉱石を届けよう。"},
+    hunt: {kind:"hunt", name:"鉱夫を脅かす魔物", item:"ore", count:1, reward:380, risk:"高", note:"魔物との戦闘に1回勝利し、坑道から鉱石を1個持ち帰ろう。"},
+    escort: {kind:"escort", name:"薬師の道案内", item:"herb", count:2, reward:280, risk:"中", note:"薬師を出口まで護衛し、採れた薬草を2個届けよう。"},
+    order: {kind:"delivery", rank:1, name: "マルタの特別注文", item: "ore", count: 3, reward: 600, risk: "高", note: "トトの工房に、まとめて鉱石を届けよう。" }
   };
   // Coordinates locate rooms on a map sheet. The surface exit has no depth.
   function room(name, event, depth, x, y, next = []) {
@@ -944,21 +947,21 @@ const Guild = (() => {
   };
   for (const n of Object.values(nodes)) n.sheet = 1;
   const dungeons = {
-    moss: {name:"苔むす森の洞", level:1, floors:4, pattern:"森の分かれ道", rooms:nodes},
-    hollow: {name:"鈴蘭の隠れ沢", level:1, floors:3, pattern:"沢沿いの採集路と獣道", rooms:{
+    moss: {distance:1, name:"苔むす森の洞", level:1, floors:4, pattern:"森の分かれ道", rooms:nodes},
+    hollow: {distance:2, name:"鈴蘭の隠れ沢", level:1, floors:3, pattern:"沢沿いの採集路と獣道", rooms:{
       gate:room("沢の降り口","fork",1,9,50,["flowers","den"]),
       flowers:room("鈴蘭の岸","herb",2,32,20,["spring"]),
       den:room("獣の水飲み場","fight",2,53,75,["spring"]),
       spring:room("薬草の湧き水","grove",3,72,35,["home"]),
       home:room("沢の出口","exit",0,92,50)
     }},
-    canal: {name:"銀泉の地下水路", level:2, floors:5, lanes:3, pattern:"支流と合流", requires:"moss",
+    canal: {distance:2, name:"銀泉の地下水路", level:2, floors:5, lanes:3, pattern:"支流と合流", requires:"moss",
       landmarks:["水門", "水草の岸", "崩れた水管", "舟着き場", "沈んだ薬棚"]},
-    mine: {name:"琥珀の廃鉱", level:2, floors:6, lanes:3, pattern:"鉱車道と置き去りの鉱箱",
+    mine: {distance:3, name:"琥珀の廃鉱", level:2, floors:6, lanes:3, pattern:"鉱車道と置き去りの鉱箱",
       landmarks:["巻き上げ場","苔の坑口","魔物の掘り跡","鉱車の軌道","琥珀の鉱箱"]},
-    archive: {name:"星灯りの大書庫", level:3, floors:8, lanes:4, pattern:"交差する回廊", requires:"canal",
+    archive: {distance:3, name:"星灯りの大書庫", level:3, floors:8, lanes:4, pattern:"交差する回廊", requires:"canal",
       landmarks:["螺旋階段", "薬師の書架", "番獣の抜け穴", "封印書庫", "星図の小箱"]},
-    spire: {name:"霜天の観星塔", level:4, floors:9, lanes:4, pattern:"外階段が結ぶ九層の観測所",
+    spire: {distance:4, name:"霜天の観星塔", level:4, floors:9, lanes:4, pattern:"外階段が結ぶ九層の観測所",
       landmarks:["凍った踊り場","霜花の温室","番獣のねぐら","観測回廊","暦師の道具箱","空中歩廊","風見の間","月晶の保管室"]}
   };
   function makeFloors(d) {
@@ -1440,7 +1443,7 @@ const Guild = (() => {
     let changed = false;
     for (const p of visitorList(s)) {
       if (p.mission || p.injury || s.raids?.active || s.raids?.warning?.assignments?.[p.id]) continue;
-      const eligible = postedQuests(s).filter(id => qualifies(s,p,quests[id].rank));
+      const eligible = postedQuests(s,false).filter(id => qualifies(s,p,quests[id].rank));
       const quest = eligible[Math.floor(Math.random()*eligible.length)];
       const dungeon = Object.keys(dungeons).filter(id => dungeonOpen(s,id) && qualifies(s,p,dungeonRank(id))).at(-1);
       p.mission = {week:s.week, quest, dungeon};
@@ -1661,10 +1664,11 @@ const Guild = (() => {
   const anyAway = s => parties(s).some(team => team.phase === "explore");
   const weekStarted = s => parties(s).some(team => team.phase !== "prep");
   const unlockCost = s => 50 * parties(s).length;
-  function postedQuests(s) {
+  function postedQuests(s, includeSpecial = true) {
     return [...(s.unlocked ? ["order", "survey", "vault", "crown"] : []), "herb", "ore",
       ...["provisions", "tools", "garden"].slice(0, Math.max(0, parties(s).length - 2)),
-      ...guildGrades.slice(1,s.guildProgress.grade+1).map(grade => grade.quest)];
+      ...guildGrades.slice(1,s.guildProgress.grade+1).map(grade => grade.quest),
+      ...(includeSpecial && s.unlocked ? ["hunt","escort"] : [])];
   }
   const claimed = (s, id, team) => parties(s).some(other =>
     other !== team && other.phase !== "prep" && other.trip.quest === id);
@@ -1814,9 +1818,12 @@ const Guild = (() => {
   const reportFor = (s, team) => s.history.find(r => r.week === s.week && (r.partyNumber ?? 1) === partyNumber(s, team));
   function setQuest(s, id, team = s, ids = team.party) {
     prep(team);
+    validateQuest(s,id,team,ids);
+    team.quest = id;
+  }
+  function validateQuest(s,id,team,ids) {
     check(postedQuests(s).includes(id) && !claimed(s, id, team), "この依頼は受注できません。");
     check(!ids.length || partyQualifies(s,ids,quests[id].rank), "この依頼には全員の階級が足りている必要があります。");
-    team.quest = id;
   }
   function configure(s, ids, leader, policy, meds, team = s, dungeon = team.dungeon) {
     prep(team);
@@ -2093,11 +2100,14 @@ const Guild = (() => {
   function depart(s, team = s, plan = team, paced = false) {
     check(!s.town.repairs?.hall,"ギルドホールの修理が終わるまで新規出発は休止します。");
     check(team.leaveWeek !== s.week, "休暇中の隊は翌週まで出発できません。");
-    setQuest(s, team.quest, team, plan.party);
-    const quote = estimate(s, { ...plan, bag:team.bag, quest:team.quest });
+    prep(team);
+    const quest = plan.quest ?? team.quest;
+    validateQuest(s,quest,team,plan.party);
+    const quote = estimate(s, { ...plan, bag:team.bag, quest });
     const cost = quote.food + quote.medicine;
     check(expeditionFunds(s,team) >= cost, "食料・薬の購入資金が足りません。");
     configure(s, plan.party, plan.leader, plan.policy, plan.meds, team, plan.dungeon ?? team.dungeon);
+    team.quest = quest;
     const packed = {medicine:packSupplies(s,team,"medicine",quote.packedMeds),
       tonic:packSupplies(s,team,"tonic",1)[0] || null, spark:packSupplies(s,team,"spark",1)[0] || null};
     const meals = packSupplies(s,team,"ration",quote.rations);
@@ -2113,6 +2123,7 @@ const Guild = (() => {
       dungeon:team.dungeon, path:["gate"], node: "gate", route: null, steps: 0, meds: team.meds, cargo: { herb: 0, ore: 0 },
       log: [], wins: 0, calls: 0, lastCall: -10, pending: null, fight: null
     };
+    delete team.questOffer;
     team.wallet -= partyPaid;
     s.gold -= cost; team.phase = "explore";
     for (const id of team.party) recordDeparture(person(s,id), team.trip);
@@ -2151,6 +2162,7 @@ const Guild = (() => {
     }
     if (t.morningPriority) {
       const q = quests[t.quest];
+      if (q.kind === "hunt") return chooseRoute(s,team,"pass",leader.name + "の判断：討伐対象を探して岩場へ");
       if (t.morningPriority === "depth" || (q.item === "ore" && q.count > 1))
         return chooseRoute(s,team,"pass",leader.name + "の判断：鉱石を探して深層へ");
       if (q.item === "herb" && q.count > t.cargo.herb)
@@ -2830,7 +2842,8 @@ const Guild = (() => {
     check(team.phase === "explore", "精算済みです。");
     check(!team.trip.rescue,"行方不明者の救出を待ってください。");
     const t = team.trip, q = quests[t.quest], a = t.quote;
-    const success = s.week <= t.deadline && t.cargo[q.item] >= q.count;
+    const objectiveMet = (q.kind !== "hunt" || t.wins > 0) && (q.kind !== "escort" || t.node === "home");
+    const success = objectiveMet && s.week <= t.deadline && t.cargo[q.item] >= q.count;
     const delivered = success ? q.count : 0, surplus = { ...t.cargo };
     surplus[q.item] -= delivered;
     for (const key of Object.keys(items)) s.stock[key] += surplus[key];
@@ -2968,9 +2981,80 @@ const Guild = (() => {
   function takeLeave(s,team = s,reason = "マスターの指示で今週は休暇を取ります。") {
     prep(team);
     check(team.party.length && team.leaveWeek !== s.week,"休暇を取る隊を選んでください。");
+    delete team.questOffer;
     team.leaveWeek = s.week;
     for (const id of team.party) person(s,id).leaveWeek = s.week;
     morningNotice(s,team,reason);
+  }
+  const questRulesFor = (s,team) => team.questRules ?? s.guildQuestRules;
+  function setQuestRules(s,team,rules) {
+    const owner = team || s, key = team ? "questRules" : "guildQuestRules";
+    if (rules == null) { delete owner[key]; return; }
+    const saved = {kinds:{}};
+    for (const k of ["maxGap","minReward","maxDepth","maxDistance"]) {
+      if (rules[k] == null) continue;
+      check(Number.isSafeInteger(rules[k]) && rules[k] >= (["maxDepth","maxDistance"].includes(k) ? 1 : 0),
+        "条件には範囲内の整数を入力してください。");
+      saved[k] = rules[k];
+    }
+    for (const [kind,mode] of Object.entries(rules.kinds || {})) {
+      check(Object.hasOwn(questKinds,kind) && ["prefer","avoid","normal"].includes(mode),"依頼の種類を確認してください。");
+      if (mode !== "normal") saved.kinds[kind] = mode;
+    }
+    saved.fullHP = rules.fullHP === true;
+    saved.fullMP = rules.fullMP === true;
+    owner[key] = saved;
+  }
+  function restReason(s,team,rules) {
+    const members = team.party.map(id => person(s,id));
+    if (rules?.fullHP && members.some(p => p?.injury || p?.missingHP > 0)) return "負傷・HP不足の仲間がいるため休息します。";
+    if (rules?.fullMP && members.some(p => p?.spentMP > 0)) return "疲労・MP不足の仲間がいるため休息します。";
+    const cautious = person(s,team.leader)?.trait !== "bold";
+    if (members.some(p => !available(s,p) || currentHP(s,p) < outfittedStat(s,p,"hp") * (cautious ? .65 : .45) ||
+      currentMP(p) < maxMP(p) * (cautious ? .35 : .2))) return "今週は仲間の療養と休息を優先します。";
+    return "";
+  }
+  function selectMorningQuest(s,team,rules,candidates,destinations) {
+    const power = team.party.reduce((sum,id) => sum + person(s,id).level,0) / team.party.length;
+    let offer, skipped;
+    for (const quest of candidates) {
+      const q = quests[quest];
+      if (rules?.kinds[q.kind] === "avoid" || q.reward < (rules?.minReward ?? 0)) {
+        skipped ??= rules?.kinds[q.kind] === "avoid" ? questKinds[q.kind]+"を避ける設定です。" : "報酬が下限に届きません。";
+        continue;
+      }
+      for (const dungeon of destinations) {
+        const d = dungeons[dungeon], reasons = [];
+        const difficulty = d.level + {"低":0,"中":1,"高":2}[q.risk];
+        if (difficulty - power > (rules?.maxGap ?? Infinity)) reasons.push("危険度が上限超過（推奨Lv."+difficulty+"）");
+        if (d.floors > (rules?.maxDepth ?? Infinity)) reasons.push("深さが上限超過（"+d.floors+"層）");
+        if (d.distance > (rules?.maxDistance ?? Infinity)) reasons.push("距離が上限超過（片道"+d.distance+"日）");
+        if (!reasons.length) {
+          // Only interrupt an eligible departure for a better-paying, higher-priority contract.
+          if (offer && quests[offer.quest].reward > q.reward &&
+            (team.priority === "reward" || rules.kinds[quests[offer.quest].kind] === "prefer")) return {offer};
+          return {quest,dungeon};
+        }
+        skipped ??= reasons.join("・")+"。";
+        if (!offer) offer = {quest,dungeon,reason:reasons.join("・")};
+      }
+    }
+    return {offer,skipped};
+  }
+  function replyQuestOffer(s,team,accept) {
+    const offer = team.questOffer;
+    check(team.phase === "prep" && offer?.week === s.week,"この相談は終了しました。");
+    if (accept) {
+      check(!s.raids.active && !team.party.some(id => s.raids.warning?.assignments?.[id]),"今週は町の守備を優先します。");
+      const rest = restReason(s,team,questRulesFor(s,team));
+      check(!rest,rest);
+      depart(s,team,{...team,quest:offer.quest,dungeon:offer.dungeon},true);
+      team.trip.morningPriority = team.priority;
+    }
+    const message = "『"+quests[offer.quest].name+"』は"+(accept ? "マスターの許可を得て出発しました。" : "マスターの指示で見送りました。");
+    delete team.questOffer;
+    morningNotice(s,team,message);
+    if (accept) log(team.trip,message);
   }
   function morningPlans(s) {
     if (s.clock.dispatchedWeek === s.week || s.town.repairs.hall) return [];
@@ -2990,15 +3074,14 @@ const Guild = (() => {
         continue;
       }
       const cautious = leader.trait !== "bold", priority = team.priority;
-      const tired = members.some(p => !available(s,p) || currentHP(s,p) < outfittedStat(s,p,"hp") * (cautious ? .65 : .45) ||
-        currentMP(p) < maxMP(p) * (cautious ? .35 : .2));
-      if (tired) {
-        plans.push({team,leave:true,message:leader.name + "より「今週は仲間の療養と休息を優先します。」"});
+      const rules = questRulesFor(s,team), rest = restReason(s,team,rules);
+      if (rest) {
+        plans.push({team,leave:true,message:leader.name+"より「"+rest+"」"});
         continue;
       }
       const destinations = Object.keys(dungeons).filter(id => dungeonOpen(s,id) && partyQualifies(s,team.party,dungeonRank(id)));
-      const dungeon = priority === "depth" ? destinations.sort((a,b) => dungeons[b].floors-dungeons[a].floors)[0]
-        : destinations.includes(team.dungeon) ? team.dungeon : "moss";
+      if (priority === "depth") destinations.sort((a,b) => dungeons[b].floors-dungeons[a].floors);
+      else destinations.sort((a,b) => Number(b === team.dungeon)-Number(a === team.dungeon));
       const ore = materialAvailable(s,"ore"), herb = materialAvailable(s,"herb");
       const shortItem = ore < herb ? "ore" : herb < ore ? "herb" : null;
       const score = id => {
@@ -3011,12 +3094,21 @@ const Guild = (() => {
         const suitsLeader = cautious ? !risky : risky;
         return weight * 1000 + (suitsLeader ? 10 : 0) + q.reward / 100;
       };
-      const quest = postedQuests(s).filter(id => !reserved.has(id) && partyQualifies(s,team.party,quests[id].rank)).sort((a,b) => score(b)-score(a))[0];
+      const preference = id => Number(rules?.kinds[quests[id].kind] === "prefer");
+      const candidates = postedQuests(s,!!rules).filter(id => !reserved.has(id) && partyQualifies(s,team.party,quests[id].rank))
+        .sort((a,b) => preference(b)-preference(a) || score(b)-score(a));
+      const {quest,dungeon,offer,skipped} = selectMorningQuest(s,team,rules,candidates,destinations);
       const foodNeeded = Math.max(0,members.length-team.bag.supplies.ration);
       const medsNeeded = Math.max(0,team.meds-team.bag.supplies.medicine);
       const cost = 10*Math.max(0,foodNeeded-rations) + 30*Math.max(0,medsNeeded-medicine);
-      if (!quest || cost > Math.min(total,team.wallet+Math.max(0,gold))) {
-        plans.push({team,message:leader.name + "より「" + (!quest ? "空いている依頼がありません。" : "補給資金が足りません。") + "町で待機します。」"});
+      if ((!quest && !offer) || cost > Math.min(total,team.wallet+Math.max(0,gold))) {
+        plans.push({team,message:leader.name + "より「" + (!quest && !offer ? (skipped || "空いている依頼がありません。") : "補給資金が足りません。") + "町で待機します。」"});
+        continue;
+      }
+      if (offer) {
+        reserved.add(offer.quest);
+        const q = quests[offer.quest];
+        plans.push({team,offer,message:leader.name+"より「"+dungeons[offer.dungeon].name+"の『"+q.name+"』は報酬"+q.reward+" G。"+offer.reason+"です。今週だけ引き受けてもよいですか？」"});
         continue;
       }
       reserved.add(quest);
@@ -3034,9 +3126,9 @@ const Guild = (() => {
       const {team,message} = plan;
       if (plan.leave) takeLeave(s,team,message);
       else {
+        if (plan.offer) team.questOffer = {...plan.offer,week:s.week};
         if (plan.quest) {
-          setQuest(s,plan.quest,team);
-          depart(s,team,{...team,dungeon:plan.dungeon},true);
+          depart(s,team,{...team,quest:plan.quest,dungeon:plan.dungeon},true);
           team.trip.morningPriority = team.priority;
           log(team.trip,message);
         }
@@ -3609,6 +3701,10 @@ const Guild = (() => {
         + (residents.length ? yields.satisfaction + (concert ? 2 : 0) + (meal ? 2 : 0) : 0));
     }
     settleGuestMissions(s);
+    for (const team of parties(s)) {
+      if (team.questOffer) morningNotice(s,team,"返信期限を迎え、条件外の依頼を見送りました。");
+      delete team.questOffer;
+    }
     s.week++;
     for (const p of [...s.roster,...s.alumni.filter(p => p.departure.kind === "retired")]) finishRecovery(p,s.week);
     advanceAges(s);
@@ -3635,7 +3731,7 @@ const Guild = (() => {
     expireCalls(s);
   }
   return { tierNames, tierLevels, treeJobs, jobName, promotionStatus, variantJob, variantJobs, hairColors, characterArt, editCustomAppearance, defenseSpots, allPlots, plotCapacity, pairedPads, defenseCenter, defenseTypes, defenseStats, defenseOptions, improveDefense, guardPosts, guardPost, assignGuard, terrainAt, partyWalletCap, dispatchRescue, rescueGrace, fitWeek, prosthesisQuality, landmarks, landmarkPrice, buildLandmark, deathThreshold, debuffs, prosthesisBonus, treatDebuff, cureCost, limbCost, craftSupport, salePrice, canDetectTrap, luckyWeek, surveyDungeon, affinity, giftCost, canGift, giveGift, canMarry, marry, spouseOf, childStage, learnableSkills, yearLengths, setYearLength, calendarDate, species, entryTraining, weeksPerYear, ageYears, growthRate, abilityPower, spellDefense, inheritSpecies, welcomeChild, enlistChild, craftBonus, artisanName, guildStanding, seniorRank, guildGold, balance, bladeMultiplier, materialAvailable, expeditionFunds, supplyPower, outerPlots, territoryPlots, raidRoads, approaches, territoryRoads, raidRoute, roadNames, raidBeat, raidDefenders, raidPost, raidRecall, repairQuote, startRepair, rankName, rankLabel, partyQualifies, dungeonRank, examFocuses, examLines, examStatus, takeExam, fame, uniqueGuests, visitorList, scoutStatus, scout, offers, collectMarket,
-    priorities, departureDelay, deathLimit, lossPenalty, knownPerson, currentHP, currentMP, maxMP, setPriority, morningPlans, holdDeparture, takeLeave, retire,
+    questKinds, questRulesFor, setQuestRules, replyQuestOffer, priorities, departureDelay, deathLimit, lossPenalty, knownPerson, currentHP, currentMP, maxMP, setPriority, morningPlans, holdDeparture, takeLeave, retire,
     gambitLimit, conditions, actions, actionList, targets, subjects, foes, setGambits, preset, conditionLabel, advanceTime, weekMillis, weekSpeeds, startingJobs, abilities, skillLimit, promotionLevel, resetCost, statGains, freePoints, spentPoints, allocate, resetAllocation, learnAbility, promote, deepest,
     dungeons, dungeonOpen, encounterKinds, tripRooms, nextRoom, shopTypes, shopRanks, effectNames, materialStock, skillStatus, learnSkill, resetSkills, recipeRequirement, deliverMaterial,
     orderQuote, placeOrder, wearOrder, outfittedStat, emergencyParty, maxParties, parties, partyNumber, anyAway, weekStarted, unlockCost, unlockParty, restore, reportFor, postedQuests, claimed, awayMember, plots, plotForSite, buildings, buildingCatalog, commercialBuildings, tourismReport, townPrice, build, townTotals, facilityTotals, facilityEffects, facilityEffectText, moraleMultiplier, jobs, traits, policies, items, quests, nodes, enemy, tones, initial, person, stat, recruit, hireCost,

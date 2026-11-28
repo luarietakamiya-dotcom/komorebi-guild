@@ -70,6 +70,7 @@ function openGame(saved, world, media = {}) {
       return element("#appearance-preview").innerHTML;
     },
     submitAppearance(fields) { handlers.submit({target:{id:"appearance-editor",fields},preventDefault() {}}); },
+    submitQuestRules(fields) { handlers.submit({target:{id:"quest-rules-form",fields},preventDefault() {}}); },
     submitCreator(fields) { handlers.submit({target:{id:"creator",fields},preventDefault() {}}); },
     submitNames(fields) { handlers.submit({target:{id:"character-names",fields},preventDefault() {}}); },
     fillProfile(fields) {
@@ -1797,4 +1798,30 @@ test("編集中の朝の出発で予約表示へ切り替え、再読込後も�
   game.click("return");
   assert.deepEqual(game.state().party,["gald","popo","custom"]);
   assert.equal(game.state().history[0].leader,"mina");
+});
+
+test("ホールで共通条件を編集し、伝書箱で条件外の相談に返信する", () => {
+  let now = 0, tickWorld;
+  const game = openGame(JSON.stringify(Guild.initial()),{now:()=>now,setInterval(fn) { tickWorld = fn; }});
+  game.click("nav","hall");
+  game.click("guild-quest-rules");
+  assert.match(game.html("#dialog-body"),/ギルド共通の自動受注条件/);
+  const fields = {maxGap:"0",gather:"normal",delivery:"normal",hunt:"normal",escort:"normal"};
+  game.submitQuestRules(fields);
+  game.click("quest-rules");
+  assert.match(game.html("#dialog-body"),/name="maxGap"[^>]*value="0"/);
+  game.submitQuestRules({...fields,fullMP:"on"});
+  assert.equal(game.state().questRules.fullMP,true);
+  game.click("quest-rules");
+  game.click("reset-quest-rules");
+  assert.equal(game.state().questRules,undefined);
+  game.select("morning-priority","reward");
+  now = Guild.departureDelay; tickWorld();
+  game.click("nav","mail");
+  assert.match(game.html("#screen"),/受注の相談/);
+  assert.match(game.html("#screen"),/今回だけ許可/);
+  game.click("allow-quest",undefined,1);
+  assert.equal(game.state().trip.quest,"ore");
+  assert.equal(game.state().guildQuestRules.maxGap,0);
+  assert.ok(!game.reload().state().questOffer);
 });

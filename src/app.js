@@ -92,7 +92,7 @@ function hallLabel() {
 let lastNav = "";
 const shortNav = {town:"町", hall:"ホール", roster:"名簿", shops:"ショップ", mail:"伝書箱", history:"記録"};
 function sidebar() {
-  const count = waitingLetters().length;
+  const count = waitingLetters().length + teams().filter(team => team.questOffer).length;
   const key = page + "/" + count;
   if (lastNav === key) return;
   lastNav = key;
@@ -264,7 +264,7 @@ function questCard(id) {
   const locked = selected().party.length && !g.partyQualifies(state,selected().party,q.rank);
   return `<button type="button" class="quest ${chosen ? "selected" : ""}" data-action="quest" data-id="${id}" aria-pressed="${chosen}" ${taken || locked?"disabled":""}>
     <span class="item-art ${q.item}">${asset(q.item)}</span>
-    <span class="quest-body"><span class="quest-label">${tag(q.item === "herb" ? "採集依頼" : id === "order" ? "特別注文" : "探索依頼",q.item === "herb"?"mint":"lavender")}<span class="stars" aria-label="難度">${q.risk==="低"?"★":id==="order"?"★★★":"★★"}</span></span>
+    <span class="quest-body"><span class="quest-label">${tag(g.questKinds[q.kind]+"依頼",q.item === "herb"?"mint":"lavender")}<span class="stars" aria-label="難度">${q.risk==="低"?"★":id==="order"?"★★★":"★★"}</span></span>
     <strong>${q.name}${taken?"（受注済み）":""}</strong><span class="quest-desc">${q.note} 必要階級：${esc(g.rankLabel(state,q.rank))}${locked?"（編成の階級不足）":""}</span></span>
     <span class="selection">${chosen ? icon("check",13) : ""}</span>
     <span class="quest-meta"><span>${icon(q.item==="herb"?"leaf":"gem",15)}${g.items[q.item].name} ×${q.count}</span><span>${icon("clock",15)}今週中</span><span class="${q.risk==="低"?"calm":"risk"}">${icon("shield",15)}危険度 ${q.risk}</span><b>${icon("coin",17)}${money(q.reward)}</b></span></button>`;
@@ -322,7 +322,7 @@ function guildCharter() {
 }
 function partyBoard(inHall) {
   const cards = teams().map((team, index) => {
-    const status = team.leaveWeek === state.week ? "休暇中" : team.phase === "prep" ? "出発前" : team.phase === "report" ? "帰還済み" :
+    const status = team.leaveWeek === state.week ? "休暇中" : team.questOffer ? "受注の相談中" : team.phase === "prep" ? "出発前" : team.phase === "report" ? "帰還済み" :
       team.trip.pending?.type === "crisis" ? "緊急通信" : team.trip.pending ? "伝書・返信待ち" :
       team.trip.rescue ? rescueStatus(team.trip) : team.trip.paused ? "一時停止" : "遠征中";
     return action("party", `<strong>${teamBadge(team)}</strong><span>${status} ・ ${team.wallet} G${team.pendingFormation ? " ・ 編成予約あり" : ""}</span><small>${team.party.map(id => esc(who(id).name)).join("・") || "未編成"}</small>`,
@@ -340,9 +340,37 @@ function morningControls() {
   const options = Object.entries(g.priorities).map(([id,name]) =>
     `<option value="${id}" ${team.priority === id ? "selected" : ""}>${name}</option>`).join("");
   return `<div class="morning-orders"><label>今週の依頼で優先するもの <select id="morning-priority">${options}</select></label>
+    ${action("quest-rules","自動受注の条件（"+(team.questRules ? "隊専用" : "ギルド共通")+"）")}
+    ${action("guild-quest-rules","ギルド共通の条件")}
+    ${team.questOffer ? questOfferLetter(team) : ""}
     ${team.phase === "prep" && team.party.length && !resting ? action("vacation","今週は隊を休ませる") : ""}
     ${resting && !g.anyAway(state) ? action("next","休暇を終えて翌週へ") : ""}
     ${plan ? `<p>${esc(plan.message)} ${action("hold","今週の自動判断を止める","text-btn",`data-party="${state.selectedParty}"`)}</p>` : ""}</div>`;
+}
+function questOfferLetter(team) {
+  const offer = team.questOffer, q = g.quests[offer.quest], number = g.partyNumber(state,team);
+  const attrs = `data-party="${number}"`;
+  const taken = g.claimed(state,offer.quest,team);
+  return `<article class="comms"><h3>${teamBadge(team)} ・ 受注の相談</h3>
+    <p>${esc(who(team.leader)?.name || "隊長")}より「${g.dungeons[offer.dungeon].name}の『${q.name}』は報酬${q.reward} G。${esc(offer.reason)}です。今週だけ引き受けてもよいですか？」</p>
+    <p class="fine">${taken ? "他隊がすでに受注しました。" : "今週中に返信できます。返事がなければ見送ります。"}</p>
+    <div class="actions">${action("allow-quest","今回だけ許可","primary",attrs+(taken ? " disabled" : ""))}${action("decline-quest","見送る","btn",attrs)}</div></article>`;
+}
+function questRulesForm(guild) {
+  const team = selected(), rules = (guild ? state.guildQuestRules : g.questRulesFor(state,team)) || {};
+  const number = (key,label,min) => `<label>${label}<input type="number" name="${key}" min="${min}" step="1" placeholder="指定なし" value="${rules[key] ?? ""}"></label>`;
+  return modalHead("flag",guild ? "ギルド共通の自動受注条件" : teamName(team)+"の自動受注条件")+
+    `<form id="quest-rules-form"><p>${guild ? "隊専用の条件を作っていない隊に適用します。" : "保存すると、この隊専用の条件になります。"}</p>
+    <div class="form-pair">${number("maxGap","危険度の上限（平均Lv.からの格上幅）",0)}${number("minReward","最低報酬（G）",0)}
+    ${number("maxDepth","行き先の最深層（層まで）",1)}${number("maxDistance","町からの片道距離（日まで）",1)}</div>
+    <p class="fine">格上幅0は同格まで。推奨Lv.は行き先の難度に、依頼の危険度が中なら1、高なら2を加えます。</p>
+    <fieldset><legend>依頼の種類</legend><div class="form-pair">${Object.entries(g.questKinds).map(([id,name]) =>
+      `<label>${name}<select name="${id}">${options({normal:"通常",prefer:"優先",avoid:"避ける"},rules.kinds?.[id] || "normal")}</select></label>`).join("")}</div></fieldset>
+    <fieldset><legend>出発を見送る体調</legend><label><input type="checkbox" name="fullHP" ${rules.fullHP ? "checked" : ""}>負傷・HPが満タンでない仲間がいる</label>
+    <label><input type="checkbox" name="fullMP" ${rules.fullMP ? "checked" : ""}>疲労・MPが満タンでない仲間がいる</label></fieldset>
+    <p class="fine">範囲内では優先する種類、今週の優先条件、隊長の性格の順で選びます。「安全第一」などの探索方針は出発後の進み方に使います。</p>
+    <div class="actions"><button type="submit" class="primary">条件を保存</button>
+    ${action("reset-quest-rules",guild ? "共通条件を解除" : "ギルド共通に戻す","btn")}</div></form>`;
 }
 function specialVisitLetters(thisWeekOnly) {
   const letters = state.morningMail.filter(n => n.specialVisit && (!thisWeekOnly || n.week === state.week));
@@ -426,7 +454,7 @@ function mailbox() {
   const guildMail = promotions.length ? `<section class="panel padded">${title("mail","ギルド昇格の伝書")}
     ${promotions.map(e => `<p><small>第${e.week}週</small>　${esc(e.message)}</p>`).join("")}</section>` : "";
   return '<p class="pane-intro">隊から届いた相談に返信できます。</p>' +
-    (pending.join("") || '<p class="fine">返信を待っている隊はありません。</p>') +
+    (teams().filter(team => team.questOffer).map(questOfferLetter).join("") + pending.join("") || '<p class="fine">返信を待っている隊はありません。</p>') +
     (pending.length ? waitUntilNextWeek() : "") + teams().map(rescueNotice).join("") + discoveryLetters(false) + guildMail + raidBulletin() + specialVisitLetters(false) + morningLetters(false) +
     (archive.length ? `<details class="rules"><summary>${archiveTitle}（${archive.length}件）</summary><ul>${archive.join("")}</ul></details>` : "");
 }
@@ -1655,6 +1683,7 @@ function drawModal() {
   }
   if(modal==="plot") body.innerHTML=plotPanel(selectedPlot);
   if(modal==="prepare") body.innerHTML=prepForm();
+  if (["quest-rules","guild-quest-rules"].includes(modal)) body.innerHTML=questRulesForm(modal === "guild-quest-rules");
   if(modal==="create") {
     body.innerHTML=createForm();
     updatePreview();
@@ -1717,6 +1746,7 @@ function prepForm() {
     ${dungeonScouting(draft.dungeon,draft.policy)}
     ${state.town.landmark === "academy" ? `<p><b>学院の古地図</b>　最初の分岐の先は${g.surveyDungeon(state,draft.dungeon).join(" ／ ")}。</p>` : ""}
     <div class="form-pair"><label>リーダー<select id="leader">${draft.party.map(id=>`<option value="${id}" ${draft.leader===id?"selected":""}>${esc(who(id).name)}</option>`).join("")}</select></label><label>探索方針<select id="policy">${Object.entries(g.policies).map(([id,name])=>`<option value="${id}" ${draft.policy===id?"selected":""}>${name}</option>`).join("")}</select></label></div>
+    <p class="fine">自動受注はギルドホールの「自動受注の条件」で設定できます。</p>
     <p class="fine">${draft.dungeon !== "moss" ? g.dungeons[draft.dungeon].pattern+" ・ 最深部は第"+g.dungeons[draft.dungeon].floors+"層。" : draft.policy==="safe"?"安全第一は採集路へ。薬草が主な収穫で、鉱石は1個です。":"素材優先では両路が候補。大胆は近道へ進み、他の性格は判断を仰ぎます。"}</p>
     <label class="med-row">${asset("potion")}<span><b>回復薬</b><small>隊 ${selected().bag.supplies.medicine} 本・ギルド ${state.supplies.medicine} 本 ・ 不足分は1本30G</small></span><select id="meds">${[0,1,2,3].map(n=>`<option value="${n}" ${draft.meds===n?"selected":""}>${n} 本</option>`).join("")}</select></label>
     <p class="fine">保存食 ${quote.rations} 食・調合済み回復薬 ${quote.packedMeds} 本を携行。隊の持ち物を優先し、不足分はギルドから補給します。</p>
@@ -1935,6 +1965,12 @@ document.addEventListener("click",event=>{
       case "enlist-child": g.enlistChild(state,id); toast("町で育った子が入団しました。"); break;
       case "retirement": showModal("retirement"); return;
       case "retire": g.retire(state,characterId); closeModal(); changePage("roster"); break;
+      case "quest-rules": case "guild-quest-rules": showModal(cmd); return;
+      case "reset-quest-rules":
+        g.setQuestRules(state,modal === "guild-quest-rules" ? null : selected(),null);
+        closeModal(); break;
+      case "allow-quest": case "decline-quest":
+        g.replyQuestOffer(state,teams()[Number(button.dataset.party)-1],cmd === "allow-quest"); break;
       case "hold": g.holdDeparture(state,teams()[Number(button.dataset.party)-1]); break;
       case "vacation": g.takeLeave(state,selected()); break;
       case "allocate": g.allocate(state,characterId,id); break;
@@ -2191,6 +2227,20 @@ document.addEventListener("input",e=>{
   if(e.target.form?.id === "creator" && ["trait","tone","initialSkill"].includes(e.target.name)) updatePreview();
 });
 document.addEventListener("submit",event=>{
+  if (event.target.id === "quest-rules-form") {
+    event.preventDefault();
+    const data = new FormData(event.target);
+    const rules = {kinds:{},fullHP:data.has("fullHP"),fullMP:data.has("fullMP")};
+    for (const k of ["maxGap","minReward","maxDepth","maxDistance"]) {
+      if (data.get(k)) rules[k] = Number(data.get(k));
+    }
+    for (const k of Object.keys(g.questKinds)) rules.kinds[k] = data.get(k);
+    try {
+      g.setQuestRules(state,modal === "guild-quest-rules" ? null : selected(),rules);
+      closeModal(); save(); render(); toast("自動受注の条件を保存しました。");
+    } catch (error) { toast(error.message); }
+    return;
+  }
   if (event.target.id === "appearance-editor") {
     event.preventDefault();
     if (modal !== "appearance" || characterId !== "custom") return;
