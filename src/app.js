@@ -1655,8 +1655,10 @@ function plotPanel(plot) {
   if (plot.id === "hill") return hillPanel();
   const occupied = plot.sites.filter(site => state.town.plots[site]);
   const capacity = g.plotCapacity(plot,state.town.plots);
+  const secondFarm = plot.secondFarmCenter && occupied.length === 1 && capacity === 2;
   const heading = modalHead("map",plot.name+(plot.defenseOnly ? " ・ 防衛専用地" : "")) +
     `<div class="plot-meta">${tag("容量 "+occupied.length+"/"+capacity,"mint")}<span>${plot.road ? g.roadNames[plot.road]+"沿い ・ " : ""}${plot.size} × ${plot.size} タイル ・ 空き ${capacity-occupied.length}軒</span></div>` +
+    (plot.secondFarmCenter && !occupied.length ? '<p class="fine">畑は2面、ほかの施設は1軒建てられます。</p>' : "") +
     occupied.map((site,i) => {
       const shop = state.town.workshops[site];
       const name = (capacity > 1 ? (i+1)+"軒目 ・ " : "")+buildingName(site);
@@ -1665,7 +1667,7 @@ function plotPanel(plot) {
     }).join("");
   if (occupied.length === capacity) return heading;
   const groups = new Map();
-  const catalog = commercialCatalog ? g.commercialBuildings : g.buildings;
+  const catalog = secondFarm ? {farm:g.buildings.farm} : commercialCatalog ? g.commercialBuildings : g.buildings;
   for (const [id,building] of Object.entries(catalog)) {
     if (plot.defenseOnly && !building.defense) continue;
     if (!groups.has(building.group)) groups.set(building.group,[]);
@@ -1679,11 +1681,11 @@ function plotPanel(plot) {
     }
     groups.get(building.group).push(choice);
   }
-  return heading + `<div class="catalog-heading"><h3>${occupied.length ? "2軒目の建築カタログ" : "建築カタログ"}</h3><span>所持金　${money(g.guildGold(state))}</span></div>
+  return heading + `<div class="catalog-heading"><h3>${secondFarm ? "2面目の畑" : occupied.length ? "2軒目の建築カタログ" : "建築カタログ"}</h3><span>所持金　${money(g.guildGold(state))}</span></div>
     <p class="fine">施設を選ぶと、表示額を支払ってこの区画に建築します。</p>` +
-    (plot.defenseOnly ? "" : `<div class="shop-tabs">${[["basic","生産・生活・防衛"],["commercial","商業施設"]].map(([id,label]) =>
+    (plot.defenseOnly || secondFarm ? "" : `<div class="shop-tabs">${[["basic","生産・生活・防衛"],["commercial","商業施設"]].map(([id,label]) =>
       action("plot-catalog",label,"btn",`data-id="${id}" aria-pressed="${commercialCatalog === (id === "commercial")}"`)).join("")}</div>`) +
-    (commercialCatalog ? "" : '<section class="defense-panel"><label>防衛施設の射程を確認 <select id="preview-kind">'+Object.keys(g.defenseTypes).map(id=>'<option value="'+id+'">'+g.buildingCatalog[id].name+'</option>').join("")+'</select></label><div id="defense-preview">'+defensePreview(plot.sites[occupied.length],"watch")+'</div></section>')+
+    (commercialCatalog || secondFarm ? "" : '<section class="defense-panel"><label>防衛施設の射程を確認 <select id="preview-kind">'+Object.keys(g.defenseTypes).map(id=>'<option value="'+id+'">'+g.buildingCatalog[id].name+'</option>').join("")+'</select></label><div id="defense-preview">'+defensePreview(plot.sites[occupied.length],"watch")+'</div></section>')+
     Array.from(groups, ([group,items])=>`<section class="catalog-group"><h4>${group}</h4><div>${items.join("")}</div></section>`).join("");
 }
 function showModal(type) {

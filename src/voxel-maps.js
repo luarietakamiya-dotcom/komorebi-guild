@@ -101,11 +101,14 @@ const GuildVoxelMaps = (() => {
   function sitePads(plot,built) {
     const parcel = parcels[plot.id];
     if (plot.sites.length === 1 || !built[plot.sites[1]]) return [parcel];
+    if (plot.secondFarmCenter) return [parcel, {center:plot.secondFarmCenter,radius:parcel.radius}];
     const centers = plot.pairCenters || plot.sites.map((site,i)=>legacyCenter(plot,built[site],i));
     return centers.map(center => ({center,radius:parcel.radius}));
   }
   function originalPairPads(plot) {
-    const [left,right,radius] = Guild.pairedPads(plot);
+    const original = Guild.pairedPads(plot);
+    if (!original) return;
+    const [left,right,radius] = original;
     const distance = Math.hypot(right[0]-left[0],2*(right[1]-left[1]));
     return [left,right].map(center => ({center,radius,maxScale:distance/260}));
   }

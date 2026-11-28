@@ -1393,6 +1393,26 @@ test("捕縛の救助要請を画面で受け、途中セーブから派遣と�
   assert.match(restored.html("#dialog-body"),/大聖堂で治療中/);
 });
 
+test("白樺の丘の畑を地図から増築し、再読込後も容量と満杯の表示が一致する", () => {
+  const s = Guild.initial();
+  s.town.plots.birch = "farm";
+  s.gold = 100;
+  let game = openGame(JSON.stringify(s));
+  assert.match(game.html("#screen"),/白樺の丘 ・ 畑 ・ 容量 1\/2/);
+  game.click("plot","birch");
+  assert.match(game.html("#dialog-body"),/容量 1\/2/);
+  assert.match(game.html("#dialog-body"),/data-action="build-addition" data-id="farm"/);
+  assert.doesNotMatch(game.html("#dialog-body"),/data-action="build-addition" data-id="forge"/);
+  game.click("build-addition","farm");
+  assert.equal(game.state().gold,28);
+  game = game.reload();
+  game.click("town-mode","paint");
+  assert.match(game.html("#screen"),/白樺の丘 ・ 畑・畑 ・ 容量 2\/2/);
+  game.click("plot","birch");
+  assert.match(game.html("#dialog-body"),/容量 2\/2/);
+  assert.doesNotMatch(game.html("#dialog-body"),/data-action="build-addition"/);
+});
+
 test("旧セーブの店と修理を残して2軒目を選び、再開後も別店舗として開ける", () => {
   const old = Guild.initial();
   Guild.build(old,"brook","shop","armor");

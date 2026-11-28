@@ -359,19 +359,19 @@ const Guild = (() => {
     }
   }
 
-  // A second building is offered where two full-size farm diamonds fit within the
-  // surveyed clearing. The layout moves their centers and never sets their size.
+  // pairCenters fits any two facilities. secondFarmCenter adds a field beside
+  // the original farm without moving it or changing single-building plots.
   // IDs are save keys. The tile count also determines farm cost and weekly yield.
   const plots = [
     { id: "orchard", name: "果樹の丘", size: 4, center:[430,165], pairCenters:[[415,169],[467,145]] },
-    { id: "birch", name: "白樺の丘", size: 3, center:[243,285] },
-    { id: "dawn", name: "朝日の丘", size: 3, center:[324,348] },
+    { id: "birch", name: "白樺の丘", size: 3, center:[243,285], secondFarmCenter:[311,217] },
+    { id: "dawn", name: "朝日の丘", size: 3, center:[324,348], secondFarmCenter:[360,262] },
     { id: "wind", name: "風見の丘", size: 4, center:[650,258] },
     { id: "west", name: "西の街道", size: 3, center:[209,362] },
-    { id: "east", name: "東の街道", size: 3, center:[1136,372] },
+    { id: "east", name: "東の街道", size: 3, center:[1136,372], secondFarmCenter:[1054,340] },
     { id: "brook", name: "小川のほとり", size: 5, center:[758,385], pairCenters:[[743,346],[843,410]] },
     { id: "square", name: "広場の脇", size: 1, center:[405,416] },
-    { id: "linden", name: "菩提樹通り", size: 3, center:[504,281] },
+    { id: "linden", name: "菩提樹通り", size: 3, center:[504,281], secondFarmCenter:[444,304] },
     { id: "mill", name: "風車通り", size: 4, center:[919,498], pairCenters:[[888,490],[977,524]] },
     { id: "clover", name: "クローバー平原", size: 5, center:[385,505], pairCenters:[[282,453],[400,508]] },
     { id: "south", name: "南門前", size: 2, center:[523,568] },
@@ -407,20 +407,23 @@ const Guild = (() => {
   };
   function pairedPads(plot) {
     const [x,y] = plot.center, r = plot.radius;
-    return twinPads[plot.id] || [[x-r*.54,y],[x+r*.54,y],r*.4];
+    if (plot.road) return [[x-r*.54,y],[x+r*.54,y],r*.4];
+    return twinPads[plot.id];
   }
   function defenseCenter(site,built) {
     const plot = plotForSite(site);
-    return plot.sites.length === 2 && built[plot.sites[1]] ? pairedPads(plot)[plot.sites.indexOf(site)] : plot.center;
+    if (plot.sites.length === 1 || !built[plot.sites[1]]) return plot.center;
+    return (pairedPads(plot) || [plot.center,plot.secondFarmCenter])[plot.sites.indexOf(site)];
   }
   // The first site keeps the plot's historical save key, including its shop and repairs.
   const sitePlots = new Map();
   for (const plot of allPlots) {
-    plot.sites = plot.size ** 2 >= 16 ? [plot.id, plot.id+"-2"] : [plot.id];
+    plot.sites = plot.secondFarmCenter || plot.size ** 2 >= 16 ? [plot.id, plot.id+"-2"] : [plot.id];
     for (const site of plot.sites) sitePlots.set(site,plot);
   }
   // Keep every historical site addressable, including a second workshop or tower in old saves.
   function plotCapacity(plot,built) {
+    if (plot.secondFarmCenter && (!built[plot.id] || built[plot.id] === "farm")) return 2;
     return plot.pairCenters || (plot.sites.length === 2 && built[plot.sites[1]]) ? 2 : 1;
   }
   const plotForSite = site => sitePlots.get(site);
@@ -844,6 +847,7 @@ const Guild = (() => {
     check(!plot.defenseOnly || buildingCatalog[kind].defense,"ここには防衛施設を建築できます。");
     if (buildingCatalog[kind].defense) check(!s.raids.active,"防衛施設の建築は平時に行います。");
     check(site === plot.sites.slice(0,plotCapacity(plot,s.town.plots)).find(id => !s.town.plots[id]), "この建築枠は選べません。");
+    if (plot.secondFarmCenter && site !== plot.id) check(kind === "farm","ここには2面目の畑を作れます。");
     const price = townPrice(plot, buildingCatalog[kind]);
     check(guildGold(s) >= price, "建築資金が足りません。");
     if (specialty !== undefined) {

@@ -176,8 +176,8 @@ test("二軒の敷地が収まる区画だけ増築できる。資金不足・�
     const s = G.initial();
     const tiles = plot.size ** 2, price = G.townPrice(plot,G.buildings.farm);
     const [first,second] = plot.sites;
-    assert.equal(plot.sites.length,tiles >= 16 ? 2 : 1);
-    const capacity = ["orchard","brook","mill","clover"].includes(plot.id) ? 2 : 1;
+    const capacity = ["orchard","birch","dawn","east","brook","linden","mill","clover"].includes(plot.id) ? 2 : 1;
+    assert.equal(plot.sites.length,tiles >= 16 ? 2 : capacity);
     assert.equal(G.plotCapacity(plot,s.town.plots),capacity);
     s.gold = 2*price;
     assert.throws(()=>G.build(s,plot.id+"-2","farm"));
@@ -199,6 +199,37 @@ test("二軒の敷地が収まる区画だけ増築できる。資金不足・�
     for (const id of [first,plot.id+"-2",plot.id+"-3"]) assert.throws(()=>G.build(s,id,"farm"));
     assert.equal(JSON.stringify(s),snapshot);
   }
+});
+
+test("白樺の丘の旧セーブに増築し、元の畑を動かさず両方の収穫を酒場へ納品できる", () => {
+  const saved = G.initial();
+  saved.town.plots.birch = "farm";
+  saved.town.food = 5;
+  saved.gold = 1000;
+  const s = G.restore(JSON.parse(JSON.stringify(saved)));
+  const plot = G.plotForSite("birch"), {maps} = loadMap();
+  assert.deepEqual(s.town.plots,{birch:"farm"});
+  assert.equal(G.plotCapacity(plot,s.town.plots),2);
+  const [first] = maps.sitePads(plot,s.town.plots);
+  const shopState = G.initial();
+  G.build(shopState,"birch","shop");
+  assert.equal(G.plotCapacity(plot,shopState.town.plots),1);
+  assert.throws(() => G.build(shopState,"birch-2","farm"));
+  assert.throws(() => G.build(s,"birch-2","forge"));
+  assert.equal(s.gold,1000);
+  G.build(s,"birch-2","farm");
+  const [a,b] = maps.sitePads(plot,s.town.plots);
+  assert.deepEqual(a.center,first.center);
+  assert.equal(a.radius,first.radius);
+  assert.equal(b.radius,first.radius);
+  assert.ok(Math.abs(a.center[0]-b.center[0])+2*Math.abs(a.center[1]-b.center[1]) > 2*a.radius);
+  const loaded = G.restore(JSON.parse(JSON.stringify(s)));
+  assert.deepEqual(loaded.town.plots,{birch:"farm","birch-2":"farm"});
+  G.build(loaded,"west","tavern");
+  G.nextWeek(loaded,true);
+  assert.equal(loaded.town.food,5+9+9);
+  G.deliverMaterial(loaded,"west");
+  assert.equal(loaded.town.food,5+9+9-1);
 });
 
 test("旧セーブの外周の同一区画で2つの塔がそれぞれ街道上の敵を迎撃する", () => {
