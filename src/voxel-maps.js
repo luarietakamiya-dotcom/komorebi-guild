@@ -13,85 +13,11 @@ const GuildVoxelMaps = (() => {
     return [[-57,0],[-28,-21],[29,-21],[57,0],[28,21],[-29,21]].map(([dx,dy]) =>
       camera ? camera.project(x+dx,y+dy,z) : [x+dx,y+dy]);
   }
-  // Pixel coordinates in ref-land-empty.png. The edge follows the grass side
-  // of each road or bank. radius is the half-width of a farm that fits inside.
-  const parcels = {
-    orchard: {radius:49, edge:[
-      [349,175],[355,153],[384,141],[427,132],[467,120],[497,133],[519,145],
-      [518,153],[505,165],[497,180],[496,195],[450,197],[415,194],[397,185],[375,178]]},
-    birch: {radius:31, edge:[
-      [183,307],[201,278],[222,251],[249,225],[282,206],[313,191],[338,185],
-      [364,185],[392,193],[398,198],[385,207],[354,222],[323,236],[301,253],
-      [284,273],[272,294],[259,307],[239,311],[188,311]]},
-    dawn: {radius:53, edge:[
-      [264,379],[260,360],[261,334],[269,313],[283,296],[299,266],[311,253],
-      [339,236],[358,230],[378,240],[414,253],[424,260],[399,271],[379,284],
-      [365,301],[360,315],[362,328],[372,344],[392,358],[378,364],[293,385],[275,390]]},
-    wind: {radius:67, edge:[
-      [542,214],[563,208],[589,207],[625,210],[664,216],[694,220],[725,230],
-      [759,245],[789,260],[797,266],[752,278],[716,288],[680,293],[652,295],
-      [622,288],[600,276],[584,260],[565,237]]},
-    west: {radius:33, edge:[
-      [177,320],[229,321],[247,320],[249,330],[245,351],[248,374],[258,390],
-      [245,398],[215,408],[186,414],[177,400],[169,378],[169,351],[171,333]]},
-    east: {radius:67, edge:[
-      [992,289],[1008,282],[1032,292],[1065,305],[1116,323],[1160,338],
-      [1196,355],[1224,375],[1241,398],[1245,420],[1241,440],[1229,456],
-      [1204,473],[1175,459],[1139,436],[1102,411],[1067,391],[1026,367],
-      [986,345],[962,332],[950,323],[957,308],[975,302]]},
-    brook: {radius:69, edge:[
-      [670,387],[663,371],[663,352],[670,334],[687,319],[716,310],[746,303],
-      [771,316],[803,336],[838,356],[870,374],[901,394],[932,417],[960,434],
-      [977,453],[942,446],[916,442],[883,443],[840,449],[806,453],[791,451],
-      [777,437],[760,426],[737,416],[707,405],[684,400]]},
-    square: {radius:42, edge:[
-      [294,399],[339,386],[386,375],[410,371],[428,375],[432,393],[444,411],
-      [463,425],[495,438],[502,445],[495,458],[462,459],[423,459],[393,454],
-      [366,442],[339,423],[313,407]]},
-    linden: {radius:48, edge:[
-      [377,303],[388,287],[413,275],[440,263],[483,250],[525,240],[540,238],
-      [557,255],[574,276],[591,290],[568,297],[533,304],[495,314],[471,324],
-      [450,339],[435,353],[414,356],[397,348],[382,335],[374,320]]},
-    mill: {radius:68, edge:[
-      [801,466],[835,461],[875,455],[914,454],[946,458],[983,469],[1010,478],
-      [1030,492],[1044,509],[1049,529],[1042,541],[1024,551],[999,558],[973,560],
-      [950,548],[927,537],[898,528],[858,517],[819,510],[794,506],[798,491]]},
-    clover: {radius:70, edge:[
-      [200,431],[215,420],[245,411],[272,404],[294,411],[327,430],[353,451],
-      [377,464],[400,471],[435,472],[494,470],[495,485],[500,503],[474,513],
-      [442,525],[414,538],[385,555],[366,561],[346,558],[308,540],[276,518],
-      [244,494],[222,473],[208,453]]},
-    south: {radius:75, edge:[
-      [402,574],[415,558],[442,541],[480,526],[510,518],[529,525],[552,536],
-      [584,546],[606,555],[619,569],[625,590],[624,609],[617,622],[600,625],
-      [560,621],[515,612],[470,600],[428,585]]},
-    sunny: {radius:89, edge:[
-      [675,607],[674,582],[682,566],[694,556],[722,547],[749,537],[777,522],
-      [800,520],[842,528],[881,539],[916,551],[939,565],[949,577],[943,586],
-      [921,599],[891,611],[855,621],[815,628],[772,632],[721,631],[690,624]]}
-  };
-  for (const p of Guild.plots) parcels[p.id].center = p.center;
-  for (const {id,center,radius} of [...Guild.outerPlots,...Guild.defenseSpots]) {
-    const [x,y] = center, r = radius;
-    // A clipped meadow slightly beyond the diamond occupied by a full farm.
-    const edge = [[-1,-.22],[-.48,-.56],[.50,-.56],[1,-.22],[1,.22],
-      [.48,.56],[-.50,.56],[-1,.22]].map(([u,v])=>[x+r*u,y+r*v]);
-    parcels[id] = {center,radius,edge};
-  }
-  // In these former two-site clearings, a full field must sit further
-  // in from the ends than a house. Each site can contain either kind.
-  const legacyCenters = {
-    wind:{field:[[640,246],[701,256]],house:[[601,230],[742,259]]},
-    sunny:{field:[[764,587],[854,576]],house:[[738,599],[881,571]]}
-  };
   function legacyCenter(plot,appearance,i) {
     const kind = buildingKind(buildingAppearance(appearance));
-    const centers = legacyCenters[plot.id];
-    if (centers) return (kind === "farm" ? centers.field : centers.house)[i];
-
     // Outer meadows are clipped rectangles. Move towards opposite corners
     // using the actual ground footprint, keeping even a full field on grass.
-    const {center:[x,y],radius:r} = parcels[plot.id];
+    const {center:[x,y],radius:r} = plot;
     const footprint = kind === "farm" ? r : Math.min(r,.98*footprints[kind]/Math.SQRT2);
     const dx = Math.max(0,Math.min(.45*r,r-footprint-1));
     const dy = Math.max(0,Math.min(.21*r,.56*r-footprint/2-1));
@@ -99,11 +25,9 @@ const GuildVoxelMaps = (() => {
     return [x+sign*dx,y+sign*dy];
   }
   function sitePads(plot,built) {
-    const parcel = parcels[plot.id];
-    if (plot.sites.length === 1 || !built[plot.sites[1]]) return [parcel];
-    if (plot.secondFarmCenter) return [parcel, {center:plot.secondFarmCenter,radius:parcel.radius}];
+    if (plot.sites.length === 1 || !built[plot.sites[1]]) return [plot];
     const centers = plot.pairCenters || plot.sites.map((site,i)=>legacyCenter(plot,built[site],i));
-    return centers.map(center => ({center,radius:parcel.radius}));
+    return centers.map(center => ({center,radius:plot.radius}));
   }
   function originalPairPads(plot) {
     const original = Guild.pairedPads(plot);
@@ -113,15 +37,15 @@ const GuildVoxelMaps = (() => {
     return [left,right].map(center => ({center,radius,maxScale:distance/260}));
   }
   const toGround = ([x,y]) => GuildVoxel.unprojectGround(x,y,townView);
-  const plotCenter = plot => toGround(parcels[plot.id].center);
-  function farmTile(plot,col,row,{center:[x,y],radius} = parcels[plot.id]) {
+  const plotCenter = plot => toGround(plot.center);
+  function farmTile(plot,col,row,{center:[x,y],radius} = plot) {
     const step = radius/plot.size;
     return [x+(col-row)*step, y+(col+row+1-plot.size)*step/2];
   }
-  const clearings = new Map(Guild.plots.map(plot => [plot.id,{plot,edge:parcels[plot.id].edge}]));
+  const clearings = new Map(Guild.plots.map(plot => [plot.id,{plot,edge:plot.edge}]));
 
   const territoryClearings = new Map([...clearings,...[...Guild.outerPlots,...Guild.defenseSpots].map(plot =>
-    [plot.id,{plot,edge:parcels[plot.id].edge}])]);
+    [plot.id,{plot,edge:plot.edge}])]);
 
   function insideClearing(px,py,edge) {
     let inside = false;

@@ -607,6 +607,8 @@ test("町で選んだ専門商店を建築し、ショップ一覧・建物の�
   game.select("build-specialty","alchemy");
   game.click("build","shop");
   game.click("plot","east");
+  assert.match(game.html("#dialog-body"),/容量 1\/2/);
+  game.click("open-shop","east");
   assert.match(game.html("#screen"), /id="management" aria-label="錬金術師"/);
   game.click("shop-view","tree");
   game.click("learn-skill","boost");
@@ -1213,7 +1215,7 @@ test("町とホールの施設一覧に実効値と休止状態、人物手帳�
     assert.match(html,/施設一覧と効果/);
     assert.match(html,/西の街道の酒場（食べ物屋）/);
     assert.match(html,/士気 ＋10 \/ 週/);
-    assert.match(html,/東の街道の訓練所 ・ 損傷のため効果休止中/);
+    assert.match(html,/東の街道（1軒目）の訓練所 ・ 損傷のため効果休止中/);
   }
   game.click("nav","roster");
   game.click("character","mina");
@@ -1393,6 +1395,23 @@ test("捕縛の救助要請を画面で受け、途中セーブから派遣と�
   assert.match(restored.html("#dialog-body"),/大聖堂で治療中/);
 });
 
+test("ひなた原の空き地は容量0/2と表示し、畑と建物を増築して再開できる", () => {
+  const s = Guild.initial();
+  s.gold = 500;
+  let game = openGame(JSON.stringify(s));
+  assert.match(game.html("#screen"),/ひなた原 ・ 空き地 ・ 容量 0\/2/);
+  game.click("plot","sunny");
+  game.click("build","farm");
+  game.click("plot","sunny");
+  assert.match(game.html("#dialog-body"),/容量 1\/2/);
+  game.click("build-addition","forge");
+  game = game.reload();
+  game.click("plot","sunny");
+  assert.match(game.html("#dialog-body"),/容量 2\/2/);
+  assert.doesNotMatch(game.html("#dialog-body"),/data-action="build-addition"/);
+  assert.deepEqual({...game.state().town.plots},{sunny:"farm","sunny-2":"forge"});
+});
+
 test("白樺の丘の畑を地図から増築し、再読込後も容量と満杯の表示が一致する", () => {
   const s = Guild.initial();
   s.town.plots.birch = "farm";
@@ -1402,7 +1421,7 @@ test("白樺の丘の畑を地図から増築し、再読込後も容量と満�
   game.click("plot","birch");
   assert.match(game.html("#dialog-body"),/容量 1\/2/);
   assert.match(game.html("#dialog-body"),/data-action="build-addition" data-id="farm"/);
-  assert.doesNotMatch(game.html("#dialog-body"),/data-action="build-addition" data-id="forge"/);
+  assert.match(game.html("#dialog-body"),/data-action="build-addition" data-id="forge"/);
   game.click("build-addition","farm");
   assert.equal(game.state().gold,28);
   game = game.reload();

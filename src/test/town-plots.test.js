@@ -171,12 +171,34 @@ test("草地にポインターがある間だけ区画名を表示し、タッ�
   assert.equal(events.size,0);
 });
 
+test("全33区画の容量は両地図が使う境界の面積で決まり、最初の施設の種類に左右されない", () => {
+  const {maps} = loadMap();
+  assert.equal(maps.territoryClearings.size,33);
+  for (const plot of G.allPlots) {
+    const {edge} = maps.territoryClearings.get(plot.id);
+    if (!plot.road) assert.equal(maps.clearings.get(plot.id).edge,edge);
+    // Triangulate about the first vertex, independently of the engine's shoelace sum.
+    const [x,y] = edge[0];
+    let area = 0;
+    for (let i=2;i<edge.length;i++) {
+      const [a,b] = edge[i-1], [c,d] = edge[i];
+      area += ((a-x)*(d-y)-(b-y)*(c-x))/2;
+    }
+    const expected = Math.abs(area) >= 8000 ? 2 : 1;
+    for (const kind of [undefined,...Object.keys(G.buildingCatalog)]) {
+      assert.equal(G.plotCapacity(plot,{[plot.id]:kind}),expected,plot.name);
+    }
+  }
+  assert.equal(G.plotCapacity(G.plotForSite("sunny"),{}),2);
+  assert.equal(G.plotCapacity(G.plotForSite("west"),{}),1);
+});
+
 test("二軒の敷地が収まる区画だけ増築できる。資金不足・不正な枠・満杯では支払わず、畑2軒は独立に収穫する", () => {
   for (const plot of G.territoryPlots) {
     const s = G.initial();
     const tiles = plot.size ** 2, price = G.townPrice(plot,G.buildings.farm);
     const [first,second] = plot.sites;
-    const capacity = ["orchard","birch","dawn","east","brook","linden","mill","clover"].includes(plot.id) ? 2 : 1;
+    const capacity = plot.area >= 8000 ? 2 : 1;
     assert.equal(plot.sites.length,tiles >= 16 ? 2 : capacity);
     assert.equal(G.plotCapacity(plot,s.town.plots),capacity);
     s.gold = 2*price;
@@ -213,9 +235,9 @@ test("白樺の丘の旧セーブに増築し、元の畑を動かさず両方�
   const [first] = maps.sitePads(plot,s.town.plots);
   const shopState = G.initial();
   G.build(shopState,"birch","shop");
-  assert.equal(G.plotCapacity(plot,shopState.town.plots),1);
-  assert.throws(() => G.build(shopState,"birch-2","farm"));
-  assert.throws(() => G.build(s,"birch-2","forge"));
+  assert.equal(G.plotCapacity(plot,shopState.town.plots),2);
+  G.build(shopState,"birch-2","farm");
+  assert.deepEqual(shopState.town.plots,{birch:"shop","birch-2":"farm"});
   assert.equal(s.gold,1000);
   G.build(s,"birch-2","farm");
   const [a,b] = maps.sitePads(plot,s.town.plots);
@@ -249,7 +271,7 @@ test("旧セーブの外周の同一区画で2つの塔がそれぞれ街道上�
   assert.equal(r.enemies[0].hp,hp-9);
 });
 
-test("容量が1軒に変わった区画でも旧セーブの2軒は独立して収穫できる", () => {
+test("風見の丘とひなた原で旧セーブの2軒は独立して収穫できる", () => {
   for (const id of ["wind","sunny"]) {
     const plot = G.plotForSite(id), saved = G.initial();
     for (const site of plot.sites) saved.town.plots[site] = "farm";
