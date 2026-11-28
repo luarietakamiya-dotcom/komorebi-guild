@@ -953,6 +953,25 @@ test("来訪者の交渉画面で固有条件、金庫の不足額、契約時�
   assert.ok(detail.includes("週給は"+wage+"G"));
 });
 
+test("人物手帳と来訪者の登録票に上位試験の不足分が表示される", () => {
+  const s = Guild.initial(), guest = Guild.visitorList(s)[0];
+  for (const p of [s.roster[0],guest]) {
+    p.rank = 3;
+    p.career.push({depth:7},{questSuccess:true},{bossWin:true});
+  }
+  const game = openGame(JSON.stringify(s));
+  for (const [action,id] of [["character","mina"],["guest",guest.id]]) {
+    game.click(action,id);
+    const html = game.html("#dialog-body");
+    assert.match(html,/次の階級：英雄/);
+    assert.match(html,/個人功績　6 \/ 36（あと30）/);
+    assert.match(html,/最深到達層　7 \/ 8（あと1）/);
+    assert.match(html,/合同討伐参加の合計　1 \/ 2（あと1）/);
+    assert.match(html,/data-action="exam"[^>]*disabled/);
+    game.click("close");
+  }
+});
+
 test("ギルド設定の階級が人物手帳に反映され、一般冒険者を交渉して出発できる", () => {
   const game = openGame();
   game.click("nav","hall");

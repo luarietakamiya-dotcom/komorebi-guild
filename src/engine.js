@@ -1213,6 +1213,16 @@ const Guild = (() => {
     p.backstory ??= "";
     p.memo ??= "";
     p.career ??= [];
+    for (const entry of p.career) {
+      // Older journals recorded these outcomes in the event text only.
+      const message = entry.message || "";
+      if (/^「.+」達成。$/.test(message) || (entry.quest && message.endsWith("から帰還。"))) entry.questSuccess = true;
+      if (!entry.bossWin && message.endsWith("を討伐。")) {
+        const enemies = /で(.+)を討伐。$/.exec(message)?.[1].split("と") || [];
+        if (enemies.some(name => bossNames.has(name))) entry.bossWin = true;
+      }
+      if (message.startsWith(huntBoss.name+"の合同討伐に参加し、")) entry.huntParticipation = true;
+    }
     restoreJobHistory(p);
     p.allocation ??= {hp:0, atk:0, def:0, spd:0};
     p.skills ??= [jobs[p.job].skills[0]];
@@ -1480,7 +1490,7 @@ const Guild = (() => {
       s.market.gold += gold;
       s.market[q.item]++;
       s.market.returns.push({name:p.name, quest, dungeon, gold});
-      record(p,s.week,"「"+q.name+"」を終え、"+dungeons[dungeon].name+"から帰還。",{quest});
+      record(p,s.week,"「"+q.name+"」を終え、"+dungeons[dungeon].name+"から帰還。",{quest,questSuccess:true});
       p.contacts = (p.contacts || 0)+1;
       delete p.mission;
     }
@@ -1493,6 +1503,28 @@ const Guild = (() => {
     s.stock.ore += m.ore;
     m.gold = m.herb = m.ore = 0;
   }
+  function seniorExam(s,p,next) {
+    const tier = next-2; // 達人 = 1、英雄 = 2。追加した段位も同じ順で評価する。
+    const questsWon = p.career.filter(e => e.questSuccess).length;
+    const bossWins = p.career.filter(e => e.bossWin).length;
+    const hunts = p.career.filter(e => e.huntParticipation).length;
+    const defenses = s.raids.reports.filter(r => {
+      const c = r.contributions?.[p.id];
+      return c && (c.damage > 0 || c.support > 0 || c.delay > 0);
+    }).length;
+    const feats = bossWins + defenses + hunts;
+    const specialty = Math.max(...["atk","magic","dex"].map(key => outfittedStat(s,p,key)));
+    const power = specialty + outfittedStat(s,p,"def");
+    const levelNeeded = 4*tier, powerNeeded = 22+12*(tier-1);
+    const requirements = [
+      {label:"レベル",current:p.level,needed:levelNeeded},
+      {label:"戦力",current:power,needed:powerNeeded},
+      {label:"個人功績",current:2*questsWon+4*feats,needed:6*tier*(tier+1)},
+      {label:"最深到達層",current:deepest(p),needed:Math.min(9,5+3*(tier-1))}
+    ];
+    if (tier > 1) requirements.push({label:"ボス討伐・襲撃防衛への貢献・合同討伐参加の合計",current:feats,needed:2*(tier-1)});
+    return {requirements, margin:power-powerNeeded+2*(p.level-levelNeeded)-5*tier};
+  }
   function examStatus(s,p) {
     const next = p.rank+1, experience = p.career.filter(e => e.quest).length;
     const weights = {
@@ -1501,14 +1533,19 @@ const Guild = (() => {
       record:experience*6, escort:deepest(p)*4 + stat(p,"def")
     };
     const {line,renown} = examStandards[s.ranks.strictness];
-    const score = 36 + 7*p.level + weights[s.ranks.focus] - 5*next;
-    const chance = Math.max(5, Math.min(95,50+score-line+(s.town.landmark === "academy" ? 20 : 0)));
+    const senior = next >= 3 && next < s.ranks.names.length ? seniorExam(s,p,next) : null;
+    const requirements = senior?.requirements || [];
+    const qualified = requirements.every(r => r.current >= r.needed);
+    const score = senior ? 55 + senior.margin + Math.min(15,Math.floor(weights[s.ranks.focus]/3))
+      : 36 + 7*p.level + weights[s.ranks.focus] - 5*next;
+    const chance = qualified ? Math.max(5, Math.min(95,50+score-line+(s.town.landmark === "academy" ? 20 : 0))) : 0;
     let reason = "";
     if (next >= s.ranks.names.length) reason = "現在の最高階級です。";
     else if (p.mission || awayMember(s,p.id) || !available(s,p)) reason = "町で活動できる週に受験できます。";
     else if (p.examWeek === s.week) reason = "再受験は翌週からです。";
-    else if (p.level < next && experience < next-1) reason = "Lv."+next+" または依頼参加"+(next-1)+"回で受験できます。";
-    return {reason,next,chance,renown};
+    else if (!qualified) reason = "受験条件をすべて満たすと受験できます。";
+    else if (!senior && p.level < next && experience < next-1) reason = "Lv."+next+" または依頼参加"+(next-1)+"回で受験できます。";
+    return {reason,next,chance,renown,requirements};
   }
   function takeExam(s,id) {
     const p = person(s,id) || visitorList(s).find(v => v.id === id);
@@ -2258,6 +2295,7 @@ const Guild = (() => {
     kilnkeeper:{name:"熔鉄の炉守", hp:235, atk:48, def:24, spd:9, boss:true, note:"厚い装甲で長期戦に持ち込み、弱った仲間を毎回狙う。速攻か、盾役のかばうが有効。"},
     starwyrm:{name:"星喰竜", hp:690, atk:84, def:47, spd:21, boss:true, spell:"蝕の息吹", note:"詠唱の次の手番に息吹を放つ。精神と防御に優れた盾役が仲間を守れる。10ラウンドで退路が閉じる。"}
   };
+  const bossNames = new Set(Object.values(foes).filter(f => f.boss).map(f => f.name));
   const dungeonPacks = {
     hollow:[[],["boar"],[]],
     canal:[["goblin","goblin"],["orc"],["bandit"],["shell"],["warden"]],
@@ -2556,7 +2594,8 @@ const Guild = (() => {
     t.fight = null;
     t.wins++; t.cargo.ore += 2;
     const defeated = f.enemies.map(e => foes[e.kind].name).join("と");
-    for (const u of t.unit.filter(u => u.state === "ok")) record(person(s,u.id),s.week,tripRooms(t)[t.node].name + "で" + defeated + "を討伐。");
+    const bossWin = f.enemies.some(e => foes[e.kind].boss);
+    for (const u of t.unit.filter(u => u.state === "ok")) record(person(s,u.id),s.week,tripRooms(t)[t.node].name + "で" + defeated + "を討伐。",bossWin ? {bossWin} : undefined);
     log(t,"勝利。鉱石2個を回収。");
     const deep = dungeons[t.dungeon];
     if (deep.material && tripRooms(t)[t.node].depth === deep.floors) {
@@ -2947,7 +2986,7 @@ const Guild = (() => {
       p.xpRemainder = hundredths%100;
       p.xp += u.xp;
       if (u.state !== "ok") record(p, s.week, "救護を受けてギルドに帰還。");
-      record(p, s.week, "「" + q.name + "」" + (success ? "達成。" : "未達で帰還。"));
+      record(p, s.week, "「" + q.name + "」" + (success ? "達成。" : "未達で帰還。"),{questSuccess:success});
       while (p.xp >= 20 * p.level ** 2) {
         p.xp -= 20 * p.level ** 2; p.level++;
         record(p, s.week, "Lv." + p.level + "に成長。能力ポイント＋2。");
@@ -3322,7 +3361,7 @@ const Guild = (() => {
           p.injury = {kind:"天鯨戦での骨折",readyWeek:p.readyWeek};
           queueNotice(s,"injury",p,p.name+"は合同討伐で骨折。第"+p.readyWeek+"週まで療養。");
         }
-        record(p,s.week,huntBoss.name+"の合同討伐に参加し、"+(won ? "撃破した。" : "撤退した。")+(hp ? "" : "骨折のため療養。"));
+        record(p,s.week,huntBoss.name+"の合同討伐に参加し、"+(won ? "撃破した。" : "撤退した。")+(hp ? "" : "骨折のため療養。"),{huntParticipation:true});
       }
     }
     if (won) {

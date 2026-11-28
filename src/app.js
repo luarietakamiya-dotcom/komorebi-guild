@@ -559,6 +559,9 @@ function examPanel(p) {
   const focusNotes = {practice:"攻撃・防御", knowledge:"習得技の数・最大MP", record:"依頼参加回数", escort:"最深到達層・防御"};
   return `<section><h3>階級　${esc(g.rankName(state,p))}</h3>
     ${exam.next < state.ranks.names.length ? `<p>次の階級：${esc(g.rankLabel(state,exam.next))}</p>
+      ${exam.requirements.length ? `<h4>受験条件</h4><ul>${exam.requirements.map(r =>
+        `<li>${r.label}　${r.current} / ${r.needed}（${r.current >= r.needed ? "達成" : "あと"+(r.needed-r.current)}）</li>`).join("")}</ul>
+        <p class="fine">戦力は装備・士気を含む攻撃・魔力・器用の最高値と防御の合計です。個人功績は依頼達成で2点、ボス討伐・襲撃防衛への貢献・合同討伐参加で各4点です。</p>` : ""}
       <p>${g.examFocuses[state.ranks.focus]}（${focusNotes[state.ranks.focus]}を審査）・ ${g.examLines[state.ranks.strictness]}<br>
       合格見込み ${exam.chance}% ／ 合格時の名声 ＋${exam.renown}</p>
       ${action("exam","昇級試験を受ける","btn",exam.reason?"disabled":"")}` : ""}
