@@ -930,6 +930,29 @@ test("遊び方から週の長さを変え、一時停止・再開・再読込�
   assert.match(game.html("#top"),/第2週.*翌週まで 8:00/);
 });
 
+test("来訪者の交渉画面で固有条件、金庫の不足額、契約時の週給が分かる", () => {
+  const s = Guild.initial();
+  const p = s.registry.find(p => p.id === "yukina");
+  s.visitors = [p.id];
+  const {price,wage} = Guild.scoutStatus(s,p,"premium");
+  const show = () => {
+    const game = openGame(JSON.stringify(s));
+    game.click("nav","roster");
+    game.click("guest",p.id);
+    game.select("guest-offer","premium");
+    return game.html("#dialog-body");
+  };
+  assert.match(show(),/固有条件（未達成）.*錬金術師/);
+  s.gold = 1000;
+  Guild.build(s,"west","shop","alchemy");
+  s.gold = price-1;
+  const detail = show();
+  assert.match(detail,/固有条件（達成）/);
+  assert.match(detail,/支度金があと1G必要/);
+  assert.ok(detail.includes("特別支度金 "+price+"G"));
+  assert.ok(detail.includes("週給は"+wage+"G"));
+});
+
 test("ギルド設定の階級が人物手帳に反映され、一般冒険者を交渉して出発できる", () => {
   const game = openGame();
   game.click("nav","hall");

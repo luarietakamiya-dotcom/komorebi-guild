@@ -1527,30 +1527,59 @@ const Guild = (() => {
     return message;
   }
   const offers = {basic:{name:"支度金",gold:30}, generous:{name:"厚遇の支度金",gold:75}, premium:{name:"特別支度金",gold:150}};
+  function recruitmentPremium(p) {
+    // Shion's starting rank is 一人前. Her initial offer stays at 50G.
+    const rank = Math.max(0,(p.rank || 0) - (p.id === "shion" ? 1 : 0));
+    const career = p.career || [];
+    const completed = Math.max(p.contacts || 0, career.filter(e => e.quest).length);
+    const exams = career.filter(e => e.exam).length;
+    return 8*rank**2 + 3*(p.level-1)**2 + 6*(completed+exams) + (uniqueGuests[p.id] ? 60 : 0);
+  }
+  const recruitmentAllowance = p => Math.ceil(recruitmentPremium(p)/11);
+  const weeklyWage = (p,allowance = p.contractAllowance || 0) => 10 + 2*p.level + allowance;
+  const offerPrice = (p,offer) => offers[offer].gold + recruitmentPremium(p);
+  const hireCost = p => p.level*50 + recruitmentPremium(p);
+  const payroll = s => s.roster.reduce((sum,p) => sum + weeklyWage(p),0);
+  const weeklyAllowances = s => s.roster.reduce((sum,p) => sum + (p.contractAllowance || 0),0);
+  const wagesQuoted = s => parties(s).some(t => t.trip?.week === s.week);
+  function hireStatus(s,p) {
+    const price = hireCost(p);
+    let reason = "";
+    if (knownPerson(s,p.id)) reason = "すでに入団した冒険者です。";
+    else if (weekStarted(s)) reason = "雇用はその週の最初の出発前にできます。";
+    else if (guildGold(s) < price) reason = "雇用費があと"+(price-guildGold(s))+"G必要です。";
+    return {price,wage:weeklyWage(p,recruitmentAllowance(p)),reason};
+  }
   const workingInTown = (s,id) => available(s,person(s,id)) && !awayMember(s,id);
   function scoutStatus(s,p,offer) {
     const unique = uniqueGuests[p.id];
-    const price = offers[offer].gold;
+    const price = offerPrice(p,offer);
     const negotiation = workingInTown(s,"tanaka") ? 15 : 0;
-    const score = price + Math.floor(s.metrics[1]/2) + Math.min(40,fame(s)) + 8*(p.contacts || 0) + negotiation;
-    const accepts = score >= 65 + p.rank*18 + Math.min(12,p.level-1) + (unique ? 30 : 0);
+    const score = offers[offer].gold + Math.floor(s.metrics[1]/2) + Math.min(40,fame(s)) + 8*(p.contacts || 0) + negotiation;
+    const required = 65 + p.rank*18 + Math.min(12,p.level-1) + (unique ? 30 : 0);
+    const refusal = score < required ? "交渉評価があと"+(required-score)+"点必要です。提示額を上げるか、町での依頼実績やギルドの信用・名声を積みましょう。" : "";
+    const qualified = !unique || unique.join(s);
     let reason = "";
     if (p.mission) reason = "依頼で遠征中です。";
-    else if (unique && !unique.join(s)) reason = unique.invitation;
-    else if (guildGold(s) < price) reason = "支度金が不足しています。";
-    return {reason,accepts,price,negotiation};
+    else if (!qualified) reason = unique.invitation;
+    else if (guildGold(s) < price) reason = "支度金があと"+(price-guildGold(s))+"G必要です。";
+    return {reason,accepts:!refusal,refusal,qualified,price,wage:weeklyWage(p,recruitmentAllowance(p)),negotiation};
   }
   function scout(s,id,offer) {
     const p = visitorList(s).find(p => p.id === id);
     check(p && Object.hasOwn(offers,offer),"来訪中の一般冒険者と契約条件を選んでください。");
-    const {reason,accepts,price} = scoutStatus(s,p,offer);
+    const {reason,refusal,price,wage} = scoutStatus(s,p,offer);
     check(!reason,reason);
-    if (!accepts) return false;
+    if (refusal) {
+      record(p,s.week,"支度金"+price+"Gの提示を辞退。"+refusal);
+      return false;
+    }
     s.gold -= price;
+    p.contractAllowance = recruitmentAllowance(p);
     s.visitors = s.visitors.filter(v => v !== id);
     s.registry = s.registry.filter(v => v.id !== id);
     s.roster.push(p);
-    const message = p.name+"が仲間になった。"+(uniqueGuests[id]?.pledge || "専属契約を結び、所属冒険者になった。");
+    const message = p.name+"が仲間になった。"+(uniqueGuests[id]?.pledge || "専属契約を結び、所属冒険者になった。")+" 支度金"+price+"G、契約時の週給"+wage+"G。";
     record(p,s.week,message);
     s.milestones.unshift({week:s.week,message});
     checkGuildPromotion(s);
@@ -1587,8 +1616,6 @@ const Guild = (() => {
   const maxMP = p => stat(p,"spirit");
   const currentHP = (s,p) => Math.max(0, outfittedStat(s,p,"hp") - p.missingHP);
   const currentMP = p => Math.max(0, maxMP(p) - p.spentMP);
-  const hireCost = p => p.level * 50;
-  const payroll = s => s.roster.reduce((sum, p) => sum + 10 + 2 * p.level, 0);
   function stat(p,key) {
     const r = raceOf(p), job = jobs[p.job];
     const caster = ["healer","cleric","mage","sage","druid"].includes(p.job);
@@ -1892,10 +1919,12 @@ const Guild = (() => {
     if (s.weaponOwner && !parties(s)[s.weaponOwner-1].party.includes(s.wielder)) s.wielder = null;
   }
   function hire(s) {
-    check(!weekStarted(s), "雇用はその週の最初の出発前にできます。"); const p = recruit(s);
-    check(!knownPerson(s, p.id) && guildGold(s) >= hireCost(p), "雇用枠と資金を確認してください。");
+    const p = recruit(s), {price,wage,reason} = hireStatus(s,p);
+    check(!reason,reason);
+    p.contractAllowance = recruitmentAllowance(p);
     recordJoining(p, s.week);
-    s.gold -= hireCost(p); s.roster.push(p); delete s.candidate;
+    record(p,s.week,"雇用費"+price+"G、契約時の週給"+wage+"Gで契約。");
+    s.gold -= price; s.roster.push(p); delete s.candidate;
   }
   function setAppearance(p, data) {
     const sex = data.sex ?? p.sex, hair = data.hair ?? p.hair;
@@ -2103,7 +2132,7 @@ const Guild = (() => {
     const rations = Math.min(team.party.length, bag.supplies.ration + s.supplies.ration);
     const packedMeds = Math.min(team.meds, bag.supplies.medicine + s.supplies.medicine);
     const food = 10 * (team.party.length - rations), medicine = 30 * (team.meds - packedMeds);
-    const wages = parties(s).some(other => other.trip?.week === s.week) ? 0 : payroll(s);
+    const wages = wagesQuoted(s) ? 0 : payroll(s);
     const tribute = Math.floor(reward * s.tributeRate / 100);
     return { reward, tributeRate:s.tributeRate, tribute, partyReward:reward-tribute, share, food, medicine, wages, rations, packedMeds, net: reward - share - food - medicine - wages };
   }
@@ -3813,6 +3842,12 @@ const Guild = (() => {
     return changed;
   }
   function startWeek(s) {
+    // Town work covers base wages. The guild still owes contractual allowances.
+    const allowances = wagesQuoted(s) ? 0 : weeklyAllowances(s);
+    if (allowances) {
+      s.gold -= allowances;
+      s.morningMail.unshift({week:s.week,sender:"ギルド会計",message:"今週は遠征の給与精算がないため、契約手当"+allowances+"Gを金庫から支払いました。"});
+    }
     const yields = facilityTotals(s.town);
     s.town.food += yields.food;
     s.stock.ore += yields.ore;
@@ -3905,7 +3940,7 @@ const Guild = (() => {
     rareMaterials, deepRecipes, forgeDeepGear, huntBoss, selectHuntTeam, huntReadiness, launchHunt,
     dungeons, dungeonOpen, encounterKinds, tripRooms, nextRoom, shopTypes, shopRanks, effectNames, materialStock, skillStatus, learnSkill, resetSkills, recipeRequirement, deliverMaterial,
     orderQuote, placeOrder, wearOrder, outfittedStat, emergencyParty, maxParties, parties, partyNumber, anyAway, weekStarted, unlockCost, unlockParty, restore, reportFor, postedQuests, claimed, awayMember, plots, plotForSite, buildings, buildingCatalog, commercialBuildings, tourismReport, townPrice, build, townTotals, facilityTotals, facilityEffects, facilityEffectText, moraleMultiplier, jobs, traits, policies, items, quests, nodes, enemy, tones, initial, person, stat, recruit, hireCost,
-    payroll, available, damage, speak, chatterLine, chatterRates, formalName, familiarName, nameLimits, setCharacterNames, setQuest, configure, saveFormation, reservedBy, waitsForReturn, hire, register, estimate, depart, step, choices, reply,
+    payroll, weeklyWage, weeklyAllowances, hireStatus, offerPrice, available, damage, speak, chatterLine, chatterRates, formalName, familiarName, nameLimits, setCharacterNames, setQuest, configure, saveFormation, reservedBy, waitsForReturn, hire, register, estimate, depart, step, choices, reply,
     returnHome, sell, donate, buy, equip, nextWeek, emblemShapes, emblemSymbols, emblemFrames, validEmblemImage, setProfile, maxTributeRate,
     nextDay:nextWeek, dayStarted:weekStarted, dayMillis:weekMillis };
 })();

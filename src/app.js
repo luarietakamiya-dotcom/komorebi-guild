@@ -536,17 +536,19 @@ function roster() {
   const candidate = !who("shion");
   const card = p=>{
     const visitor = !who(p.id), resting = !g.available(state,p);
+    const offer = visitor ? g.hireStatus(state,p) : null;
     const owner = teams().find(team => team.party.includes(p.id));
     const unit = owner?.trip?.unit.find(u=>u.id===p.id);
     const status = visitor?"雇用候補":p.leaveWeek === state.week?"休暇中":unit && owner.phase==="report" ? (unit.injury || unit.state==="severe"?"療養予定":"帰還") :unit && unit.state!=="ok" ? names[unit.state] :resting?"療養中":owner?teamName(owner)+(owner.phase==="explore"?"・遠征中":"・編成中"):"控え";
     return `<article class="panel roster-card" data-person="${esc(p.id)}">${tag(status,visitor?"gold":resting?"rose":"mint")}${portrait(p)}
       <h2>${esc(g.formalName(p))}</h2><p>${g.jobName(p.job,p.sex)} ・ ${g.traits[p.trait]} ・ Lv.${p.level}</p><p>${ageLabel(p)}</p><p>階級　${esc(g.rankName(state,p))}</p>
       <div class="character-stats"><span>HP <b>${g.outfittedStat(state,p,"hp")}</b></span><span>攻 <b>${g.outfittedStat(state,p,"atk")}</b></span><span>防 <b>${g.outfittedStat(state,p,"def")}</b></span><span>速 <b>${g.outfittedStat(state,p,"spd")}</b></span></div>
-      <p class="fine">${visitor?"採集時に薬草＋1個。雇用費＝Lv × 50G":resting && g.fitWeek(p)>state.week+(selected().phase==="report"?1:0)?"復帰予定：第"+g.fitWeek(p)+"週の始め":"経験値 "+p.xp+" / "+(20*p.level**2)+"　週給 "+(10+2*p.level)+"G"}</p>
+      <p class="fine">${visitor?"採集時に薬草＋1個。契約時の週給 "+offer.wage+"G":resting && g.fitWeek(p)>state.week+(selected().phase==="report"?1:0)?"復帰予定：第"+g.fitWeek(p)+"週の始め":"経験値 "+p.xp+" / "+(20*p.level**2)+"　週給 "+g.weeklyWage(p)+"G"}</p>
       ${visitor ? "" : `<p class="fine">現在HP ${owner?.phase === "explore" ? unit.hp : g.currentHP(state,p)}/${g.outfittedStat(state,p,"hp")} ・ MP ${unit?.mp ?? g.currentMP(p)}/${g.maxMP(p)}<br>${moraleText(p)} ・ ${lifeStatus(p)}</p>`}
       ${p.backstory ? `<p class="backstory-excerpt">${esc(p.backstory)}</p>` : ""}
       ${visitor ? "" : action("character","人物詳細・育成","primary wide",`data-id="${p.id}" aria-label="${esc(p.name)}の人物詳細・育成"`)}
-      ${visitor?action("hire",g.hireCost(p)+" G で雇う","btn wide",g.weekStarted(state)||g.guildGold(state)<g.hireCost(p)?"disabled":""):action("prepare",icon("team",16)+" 編成する","btn wide")}</article>`;
+      ${offer?.reason ? `<p class="fine">${esc(offer.reason)}</p>` : ""}
+      ${visitor?action("hire",offer.price+" G で雇う","btn wide",offer.reason?"disabled":""):action("prepare",icon("team",16)+" 編成する","btn wide")}</article>`;
   };
   return '<p class="pane-intro">仲間の得意な仕事を確かめて、今週の遠征を任せましょう。</p>'+
     `<div class="section-title"><h2>${icon("team")}所属冒険者 ${state.roster.length} 人</h2>${!who("custom")?action("create","＋ 自作冒険者を登録","btn"):""}</div><div class="roster-grid">${state.roster.map(card).join("")}</div>
@@ -586,12 +588,12 @@ function guestDetail() {
     <p>得意技　${p.skills.map(id=>g.abilities[id].name).join("・")}</p></section>
     <section><h3>専属契約の交渉</h3><p>この町で終えた依頼 ${p.contacts || 0}件 ・ ギルドの信用 ${state.metrics[1]}</p>
     ${status.negotiation ? `<p>タナカが交渉に同席しています（評価 ＋${status.negotiation}）。</p>` : ""}
-    ${unique ? `<p>${unique.invitation}</p>` : ""}
+    ${unique ? `<p>固有条件（${status.qualified ? "達成" : "未達成"}）　${unique.invitation}</p>` : ""}
     <label>提示する条件<select id="guest-offer">${Object.entries(g.offers).map(([id,o])=>
-      `<option value="${id}" ${id===guestOffer?"selected":""}>${o.name} ${o.gold}G</option>`).join("")}</select></label>
-    <p class="fine">契約成立時に支度金を払い、次の給与見積から週給${10+2*p.level}Gを支給します。</p>
+      `<option value="${id}" ${id===guestOffer?"selected":""}>${o.name} ${g.offerPrice(p,id)}G</option>`).join("")}</select></label>
+    <p class="fine">階級・レベル・依頼や昇級の実績・希少さを支度金と週給に反映します。契約時の支度金は${status.price}G、週給は${status.wage}Gです。</p>
     ${action("scout","条件を提示する","primary",status.reason?"disabled":"")}
-    ${status.reason ? `<p>${esc(status.reason)}</p>` : ""}</section>
+    ${status.reason && status.reason !== unique?.invitation ? `<p>${esc(status.reason)}</p>` : ""}</section>
     ${ageDetails(p)}${examPanel(p)}
     <section><h3>活動の履歴</h3>${p.career.slice().reverse().map(e=>`<p>第${e.week}週　${esc(e.message)}</p>`).join("") || "まだ記録がありません。"}</section></div>`;
 }
@@ -1742,7 +1744,7 @@ function drawModal() {
   if(modal==="gambits") body.innerHTML=gambitEditor();
   if(modal==="profile") body.innerHTML=profileForm();
   if(modal==="help") body.innerHTML=helpPage();
-  if(modal==="work") body.innerHTML=modalHead("sun","今週は休養する")+`<p>遠征を休み、町の手伝いをして翌週を迎えます。週給支給後の収入は＋30G。受注前なので信用は変わりません。</p><div class="actions">${action("do-work","町を手伝い、週を締める","primary")}${action("close","戻る","btn")}</div>`;
+  if(modal==="work") body.innerHTML=modalHead("sun","今週は休養する")+`<p>遠征を休み、町の手伝いをして翌週を迎えます。基本給を精算した手伝い収入は30Gです。${g.weeklyAllowances(state) ? `契約手当${g.weeklyAllowances(state)}Gを引いた収支は${signed(30-g.weeklyAllowances(state))}Gです。` : ""}受注前なので信用は変わりません。</p><div class="actions">${action("do-work","町を手伝い、週を締める","primary")}${action("close","戻る","btn")}</div>`;
   refreshTutorial();
 }
 function dungeonScouting(dungeon,policy) {
@@ -1987,7 +1989,7 @@ document.addEventListener("click",event=>{
       case "scout": {
         const p = g.visitorList(state).find(p=>p.id===guestId);
         if (g.scout(state,guestId,guestOffer)) { closeModal(); toast(p.name+"が仲間になりました。"); }
-        else toast("今の条件では専属契約を結べません。支度金を増やすか、交流を重ねましょう。");
+        else { drawModal(); toast(g.scoutStatus(state,p,guestOffer).refusal); }
         break;
       }
       case "market": g.collectMarket(state); toast("一般冒険者の分け前を金庫と倉庫に移しました。"); break;
@@ -2147,7 +2149,7 @@ document.addEventListener("click",event=>{
         g.nextWeek(state); lastWorldTick = performance.now();
         if (!modal && page !== "mail") changePage("town");
         surfaceEmergency(); window.scrollTo(0,0); break;
-      case "do-work": g.nextWeek(state,true); lastWorldTick = performance.now(); closeModal(); changePage("town");window.scrollTo(0,0);toast("町の手伝いを終え、30Gが残りました。");break;
+      case "do-work": g.nextWeek(state,true); lastWorldTick = performance.now(); closeModal(); changePage("town");window.scrollTo(0,0);toast("町の手伝いを終え、今週の給与を精算しました。");break;
       default: return;
     }
     save(); render(); refreshCharacter(); scheduleStep();
