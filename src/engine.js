@@ -103,7 +103,7 @@ const Guild = (() => {
   function hasSignatureArt(id) {
     return ["mina","gald","popo","shion"].includes(id) || Object.hasOwn(uniqueGuests,id);
   }
-  function appearance(p) {
+  function artAppearance(p) {
     const serial = /^(?:guest|child)-(\d+)$/.exec(p.id);
     const index = serial ? Number(serial[1]) : 0;
     const female = serial ? index % 2 === 1 : ["mina","yuria","riina","yukina","shiina","meniya","custom"].includes(p.id);
@@ -115,13 +115,14 @@ const Guild = (() => {
     return {sex,hair};
   }
   function restoreAppearance(p) {
-    const {sex,hair} = appearance(p);
-    p.sex = sex;
+    const {sex,hair} = artAppearance(p);
+    // Custom characters can keep an unspecified sex while using the default artwork.
+    if (p.id !== "custom" || p.sex !== "unspecified") p.sex = sex;
     if (!hasSignatureArt(p.id)) p.hair = hair;
   }
   function characterArt(p) {
     if (hasSignatureArt(p.id)) return {stack:p.id, portrait:p.id};
-    const {sex,hair} = appearance(p);
+    const {sex,hair} = artAppearance(p);
     const stack = [variantJob(p.job),sex,hair].join("_");
     return {stack, portrait:"portrait_"+stack};
   }
@@ -2020,7 +2021,8 @@ const Guild = (() => {
     const sex = data.sex ?? p.sex, hair = data.hair ?? p.hair;
     check(["male","female","unspecified"].includes(sex),"性別を選んでください。");
     check(hair === "" || Object.hasOwn(hairColors,hair),"髪色を選んでください。");
-    Object.assign(p,appearance({...p,sex,hair}));
+    Object.assign(p,{sex,hair});
+    restoreAppearance(p);
   }
   function editCustomAppearance(s, data) {
     const p = trainingMember(s,"custom");

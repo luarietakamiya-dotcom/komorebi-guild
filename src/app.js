@@ -1814,7 +1814,7 @@ function jobField(p, id) {
   return `<label>職業<select name="job" id="${id}">${options(labels,p.job)}</select></label>`;
 }
 function appearanceFields(p) {
-  return `<div class="form-pair"><label>性別<select name="sex">${options({female:"女性",male:"男性"},p.sex)}</select></label>
+  return `<div class="form-pair"><label>性別<select name="sex">${options({female:"女性",male:"男性",unspecified:"未指定"},p.sex)}</select></label>
     <label>髪色<select name="hair">${options(g.hairColors,p.hair)}</select></label></div>`;
 }
 function appearanceForm(p) {

@@ -1587,6 +1587,39 @@ test("聖女から聖人へ外見を編集し、人物手帳・町・遠征で�
   assert.equal(resumed.expeditionSprite("custom"),"saint_male_brown");
 });
 
+test("登録・外見編集で未指定を選べて、再読込後も聖者の職名と既定の絵姿を保つ", () => {
+  const game = openGame();
+  game.click("create");
+  const creator = game.html("#dialog-body");
+  assert.match(creator, /<option value="female" selected>女性<\/option>/);
+  assert.match(creator, /<option value="unspecified">未指定<\/option>/);
+  game.submitCreator({name:"ソラ",trait:"kind",tone:"normal",job:"healer",sex:"unspecified",hair:"silver"});
+  const saved = game.state(), custom = Guild.person(saved,"custom");
+  assert.equal(custom.sex,"unspecified");
+
+  // Start the editor from an existing character with a specified sex.
+  Object.assign(custom,{level:5,sex:"male"});
+  const editor = openGame(JSON.stringify(saved));
+  editor.click("character","custom");
+  editor.click("promote","cleric");
+  editor.click("promote","saint");
+  const fields = {job:"saint",sex:"male",hair:"silver"};
+  editor.element("#appearance-editor").fields = fields;
+  editor.click("appearance");
+  assert.match(editor.html("#dialog-body"), /<option value="male" selected>男性<\/option>/);
+  assert.match(editor.html("#dialog-body"), /<option value="unspecified">未指定<\/option>/);
+  const edited = {...fields,sex:"unspecified"};
+  editor.submitAppearance(edited);
+  const resumed = editor.reload();
+  resumed.click("character","custom");
+  assert.match(resumed.html("#dialog-body"), /<p>聖者 ・/);
+  assert.match(resumed.html("#dialog-body"), /portrait_saint_female_silver\.webp/);
+  assert.equal(resumed.townSprite("custom"), "saint_female_silver");
+  resumed.element("#appearance-editor").fields = edited;
+  resumed.click("appearance");
+  assert.match(resumed.html("#dialog-body"), /<option value="unspecified" selected>未指定<\/option>/);
+});
+
 test("商業カタログで二軒建てし、観光の見込みと確定した税の内訳を読み分けられる", () => {
   const s = Guild.initial();
   s.gold = 2000;
@@ -1709,8 +1742,11 @@ test("別隊の偵察報告が到着した時点で、開いている出発準�
 test("店の詳細から一覧に戻ると一覧の位置を復元し、さらに元の町へ戻る", () => {
   const game = openGame();
   game.click("nav","shops");
+  assert.match(game.html("#screen"), /<h2>町のショップ<\/h2>/);
   game.element("#management").scrollTop = 120;
   game.click("open-shop","hall");
+  assert.match(game.html("#sidebar"), /data-id="shops" aria-current="page" aria-label="町のショップ"/);
+  assert.match(game.html("#screen"), /<h2>町の鍛冶屋<\/h2>/);
   game.click("shop-view","tree");
   game.click("nav","mail");
   game.escape();
