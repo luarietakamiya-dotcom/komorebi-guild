@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>Chime Test</title>
+<style>
+  body { font-family: sans-serif; background: #101418; color: #e8eef4; display: flex; align-items: center; justify-content: center; height: 100vh; margin: 0; }
+  #status { font-size: 28px; text-align: center; line-height: 1.6; }
+  #sub { font-size: 15px; color: #9fb2c3; }
+</style>
+</head>
+<body>
+<div>
+  <div id="status">…</div>
+  <div id="sub"></div>
+</div>
+<script>
+(function () {
+  var status = document.getElementById('status');
+  var sub = document.getElementById('sub');
+  function tone(ctx, freq, start, dur) {
+    var osc = ctx.createOscillator();
+    var gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.value = freq;
+    gain.gain.setValueAtTime(0.0001, ctx.currentTime + start);
+    gain.gain.exponentialRampToValueAtTime(0.25, ctx.currentTime + start + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + start + dur);
+    osc.connect(gain); gain.connect(ctx.destination);
+    osc.start(ctx.currentTime + start);
+    osc.stop(ctx.currentTime + start + dur + 0.05);
+  }
+  function play(ctx) {
+    tone(ctx, 1318.5, 0.0, 0.35);   // E6
+    tone(ctx, 1760.0, 0.18, 0.5);   // A6
+  }
+  try {
+    var ctx = new (window.AudioContext || window.webkitAudioContext)();
+    var tryPlay = function () {
+      if (ctx.state === 'running') {
+        play(ctx);
+        status.textContent = 'PLAYING: チャイムを鳴らしました';
+        document.title = 'PLAYING - Chime Test';
+      } else {
+        status.textContent = 'BLOCKED: 自動再生がブロックされました';
+        sub.textContent = 'このタブを一度クリックすると鳴ります';
+        document.title = 'BLOCKED - Chime Test';
+      }
+    };
+    if (ctx.state === 'suspended') {
+      ctx.resume().then(tryPlay).catch(tryPlay);
+    } else {
+      tryPlay();
+    }
+  } catch (e) {
+    status.textContent = 'ERROR: ' + e.message;
+    document.title = 'ERROR - Chime Test';
+  }
+})();
+</script>
+</body>
+</html>
