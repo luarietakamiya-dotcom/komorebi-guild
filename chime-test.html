@@ -6,7 +6,7 @@
 <style>
   body { font-family: sans-serif; background: #101418; color: #e8eef4; display: flex; align-items: center; justify-content: center; height: 100vh; margin: 0; }
   #status { font-size: 28px; text-align: center; line-height: 1.6; }
-  #sub { font-size: 15px; color: #9fb2c3; }
+  #sub { font-size: 15px; color: #9fb2c3; text-align: center; }
 </style>
 </head>
 <body>
@@ -18,6 +18,7 @@
 (function () {
   var status = document.getElementById('status');
   var sub = document.getElementById('sub');
+  var played = false;
   function tone(ctx, freq, start, dur) {
     var osc = ctx.createOscillator();
     var gain = ctx.createGain();
@@ -30,28 +31,28 @@
     osc.start(ctx.currentTime + start);
     osc.stop(ctx.currentTime + start + dur + 0.05);
   }
-  function play(ctx) {
-    tone(ctx, 1318.5, 0.0, 0.35);   // E6
-    tone(ctx, 1760.0, 0.18, 0.5);   // A6
-  }
   try {
     var ctx = new (window.AudioContext || window.webkitAudioContext)();
-    var tryPlay = function () {
+    function report() {
       if (ctx.state === 'running') {
-        play(ctx);
+        if (!played) {
+          played = true;
+          tone(ctx, 1318.5, 0.0, 0.35);
+          tone(ctx, 1760.0, 0.18, 0.5);
+        }
         status.textContent = 'PLAYING: チャイムを鳴らしました';
         document.title = 'PLAYING - Chime Test';
       } else {
-        status.textContent = 'BLOCKED: 自動再生がブロックされました';
-        sub.textContent = 'このタブを一度クリックすると鳴ります';
+        status.textContent = 'BLOCKED: 自動再生がブロックされました (state=' + ctx.state + ')';
+        sub.textContent = 'このタブを一度クリックすると鳴るようになります';
         document.title = 'BLOCKED - Chime Test';
       }
-    };
-    if (ctx.state === 'suspended') {
-      ctx.resume().then(tryPlay).catch(tryPlay);
-    } else {
-      tryPlay();
     }
+    ctx.onstatechange = report;
+    try { ctx.resume(); } catch (e) {}
+    report();
+    setTimeout(report, 800);
+    setTimeout(report, 2500);
   } catch (e) {
     status.textContent = 'ERROR: ' + e.message;
     document.title = 'ERROR - Chime Test';
