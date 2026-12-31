@@ -42,7 +42,25 @@ const action = (id, label, cls = "btn", attrs = "") => `<button type="button" cl
 const tag = (txt, cls = "") => `<span class="tag ${cls}">${txt}</span>`;
 const title = (symbol, txt, end = "") => `<div class="section-title"><h2>${icon(symbol,23)}${txt}</h2>${end}</div>`;
 const cap = (txt, cls = "") => `<span class="caption ${cls}">${txt}</span>`;
-let noticeMarkup = "", recordNotice;
+let noticeMarkup = "", charEventNoticeMarkup = "", recordNotice, activeCharEventId = null, resolvedCharEvent = null;
+function eventActor(id) {
+  if (!id) return null;
+  return who(id) || state.registry.find(p => p.id === id) || state.children.find(p => p.id === id) || null;
+}
+function refreshCharEventNotice() {
+  const panel = $("#char-event-notice");
+  if (!panel) return;
+  const ev = g.activeCharacterEvent(state);
+  const blocked = !ev || !!modal || !!urgent() || !!state.eventNotices.length;
+  panel.hidden = blocked;
+  if (blocked) return;
+  const kind = g.characterEventKinds[ev.kind] || { name:"町の出来事", tag:"出来事" };
+  const faces = (ev.actors || []).map(id => eventActor(id)).filter(Boolean).slice(0, 2).map(p => portrait(p, "mail-face")).join("");
+  const markup = `<div class="char-notice-head"><span class="char-event-tag kind-${esc(ev.kind)}">${esc(kind.tag)}</span><h2>${esc(ev.title)} <small>第${ev.week}週</small></h2></div>
+    <div class="char-notice-body">${faces ? `<div class="char-notice-faces">${faces}</div>` : ""}<p>${esc(ev.teaser)}</p></div>
+    <div class="actions">${action("char-event-open","読む","primary",`data-id="${esc(ev.id)}"`)}${action("char-event-skip","スキップ","btn",`data-id="${esc(ev.id)}"`)}</div>`;
+  if (markup !== charEventNoticeMarkup) panel.innerHTML = charEventNoticeMarkup = markup;
+}
 function noticeDestination(notice) {
   if (g.person(state,notice.personId)) return "character";
   if (state.visitors.includes(notice.personId)) return "guest";
@@ -51,11 +69,13 @@ function noticeDestination(notice) {
 function refreshNotice() {
   const panel = $("#event-notice"), notice = state.eventNotices[0];
   panel.hidden = !notice || !!modal;
-  if (panel.hidden) return;
-  const labels = {character:"人物詳細を見る",guest:"来訪者を接待する","notice-record":"人物の記録を見る"};
-  const markup = `<h2>${notice.kind === "visit" ? "特別な来訪" : "重大な負傷"} <small>第${notice.week}週</small></h2>
-    <p>${esc(notice.message)}</p><div class="actions">${action("notice-open",labels[noticeDestination(notice)],"primary")}${action("notice-dismiss","閉じる")}</div>`;
-  if (markup !== noticeMarkup) panel.innerHTML = noticeMarkup = markup;
+  if (!panel.hidden) {
+    const labels = {character:"人物詳細を見る",guest:"来訪者を接待する","notice-record":"人物の記録を見る"};
+    const markup = `<h2>${notice.kind === "visit" ? "特別な来訪" : "重大な負傷"} <small>第${notice.week}週</small></h2>
+      <p>${esc(notice.message)}</p><div class="actions">${action("notice-open",labels[noticeDestination(notice)],"primary")}${action("notice-dismiss","閉じる")}</div>`;
+    if (markup !== noticeMarkup) panel.innerHTML = noticeMarkup = markup;
+  }
+  refreshCharEventNotice();
 }
 function acknowledgeNotice(open) {
   const notice = state.eventNotices[0];
@@ -116,6 +136,12 @@ function chatterControl() {
     `<option value="${id}" ${id === state.chatterRate ? "selected" : ""}>${rate.name}</option>`);
   return `<label>町・遠征の会話吹き出し <select id="chatter-rate">${options.join("")}</select></label>`;
 }
+function charEventRateControl() {
+  const current = state.characterEvents?.rate || "quiet";
+  const options = Object.entries(g.characterEventRates).map(([id,rate]) =>
+    `<option value="${id}" ${id === current ? "selected" : ""}>${rate.name}</option>`);
+  return `<label>キャライベントの頻度 <select id="char-event-rate">${options.join("")}</select></label>`;
+}
 function worldPauseButton() {
   return action("world-pause",state.clock.paused ? "全体を再開" : "全体を一時停止","btn",
     `aria-pressed="${state.clock.paused}"`);
@@ -153,7 +179,7 @@ function helpPage() {
     '</div></section>'+starterGoals(true)+'<h3>項目別ガイド</h3>'+
     guideTopics.map(([title,copy]) => '<details class="guide-topic"><summary>'+title+'</summary><p>'+copy+'</p></details>').join("")+
     '<details class="guide-topic"><summary>戦闘の計算と進み方</summary>'+combatNotes()+'</details><h3>表示と時間の設定</h3>'+
-    weekSpeedControl()+chatterControl()+'<p class="fine">進行は自動保存されます。全体を一時停止している間も、返信や編成を確認できます。</p>'+action("close","手帳を閉じる","primary wide");
+    weekSpeedControl()+chatterControl()+charEventRateControl()+'<p class="fine">進行は自動保存されます。全体を一時停止している間も、返信や編成を確認できます。</p>'+action("close","手帳を閉じる","primary wide");
 }
 const tourTeam = () => teams()[handbook.party - 1] || selected();
 const tourHere = () => handbook.status === "active" && tourTeam() === selected();
@@ -272,8 +298,9 @@ function questCard(id) {
 function board() {
   const list = g.postedQuests(state);
   const prepare = action("prepare",icon("pack",17)+" 出発準備へ","primary");
+  const openSubs = (state.territories?.subjugations || []).filter(q => q.status === "open" || q.status === "assigned");
   return `<section class="board">${title("scroll","今週の依頼",`<div class="actions">${cap(list.length+" 件")}${prepare}</div>`)}
-    <div class="quests">${list.map(questCard).join("")}</div></section>`;
+    <div class="quests">${list.map(questCard).join("")}</div>${openSubs.length ? subjugationBoardList(openSubs) : ""}</section>`;
 }
 const moraleText = p => `士気 ${p.morale} / 100（能力 ×${g.moraleMultiplier(p).toFixed(1)}）`;
 function partyRow(id, u) {
@@ -352,7 +379,7 @@ function questOfferLetter(team) {
   const attrs = `data-party="${number}"`;
   const taken = g.claimed(state,offer.quest,team);
   return `<article class="comms"><h3>${teamBadge(team)} ・ 受注の相談</h3>
-    <p>${esc(who(team.leader)?.name || "隊長")}より「${g.dungeons[offer.dungeon].name}の『${q.name}』は報酬${q.reward} G。${esc(offer.reason)}です。今週だけ引き受けてもよいですか？」</p>
+    <p>${esc(who(team.leader)?.name || "隊長")}より「${esc(g.getDungeon(state, offer.dungeon)?.name || offer.dungeon)}の『${q.name}』は報酬${q.reward} G。${esc(offer.reason)}です。今週だけ引き受けてもよいですか？」</p>
     <p class="fine">${taken ? "他隊がすでに受注しました。" : "今週中に返信できます。返事がなければ見送ります。"}</p>
     <div class="actions">${action("allow-quest","今回だけ許可","primary",attrs+(taken ? " disabled" : ""))}${action("decline-quest","見送る","btn",attrs)}</div></article>`;
 }
@@ -383,6 +410,16 @@ function discoveryLetters(thisWeekOnly) {
   if (!letters.length) return "";
   return `<section class="special-visits"><h3>${icon("compass",17)} 新天地の発見報告</h3>
     ${letters.map(n => `<p><small>第${n.week}週</small>　${esc(n.message)}</p>`).join("")}</section>`;
+}
+function territoryLetters(thisWeekOnly) {
+  const all = state.territories?.reports || [];
+  const list = thisWeekOnly
+    ? all.filter(r => r.week === state.week && ["hyakki","approach","spawn","growth","danger","spillover","scout","subjugation","fort-sos","fort-repel","fort-attack","fort-supply","fort-stabilize","fort"].includes(r.kind)).slice(0, 6)
+    : all.slice(0, 20);
+  if (!list.length) return "";
+  const urgent = list.some(r => ["hyakki","approach","danger","spillover","fort-sos","fort-attack","fort-supply"].includes(r.kind));
+  return `<section class="${urgent ? "raid-bulletin territory-mail" : "special-visits territory-mail"}"><h3>${icon("compass",17)} 生息域・砦・接近脅威の伝書</h3>
+    ${list.map(r => `<p><small>第${r.week}週 ・ ${esc(r.title)}</small><br>${esc(r.message)} ${r.territoryId ? action("territory","生息域・砦を見る","text-btn",`data-id="${r.territoryId}"`) : ""}</p>`).join("")}</section>`;
 }
 function morningLetters(thisWeekOnly) {
   const plans = g.morningPlans(state);
@@ -421,6 +458,8 @@ function returnEstimate(team) {
   return "帰還まで最短" + steps + "歩（移動約" + steps*2/stepSpeed(team) + "秒＋戦闘・相談）";
 }
 function assignmentHint(p) {
+  const fort = g.fortOfMember(state, p.id);
+  if (fort) return g.fortSites[fort.territoryId].name + "に配置中（編成不可）";
   const owner = teams().find(team => team.party.includes(p.id));
   const reserved = g.reservedBy(state,p.id,selected());
   let status = "在町";
@@ -434,6 +473,71 @@ const waitingLetters = () => teams().filter(team => team.phase === "explore" && 
 const waitUntilNextWeek = () => `<p class="fine">翌週になると、今週受注したすべての依頼が納品期限を過ぎます。</p>` + action("next","返信せず翌週へ","btn");
 const deadlineText = c => `第${c.expiresWeek}週の始めまでに返事がなければ、リーダーが判断します。`;
 const choiceLabel = (id, trip) => choiceText[id] ?? g.tripRooms(trip)[id].name + "へ進む";
+function charEventLinesMarkup(lines) {
+  return (lines || []).map(line => {
+    if (!line.speakerId) return `<p class="char-event-narration">${esc(line.text)}</p>`;
+    const actor = eventActor(line.speakerId);
+    return `<div class="speech char-event-line">${actor ? portrait(actor, "mail-face") : ""}<div><b>${esc(line.speakerName)}</b><p>${esc(line.text)}</p></div></div>`;
+  }).join("");
+}
+function charEventModal() {
+  const ce = state.characterEvents || { active:null, queue:[], history:[] };
+  if (resolvedCharEvent) {
+    const rec = resolvedCharEvent;
+    const kind = g.characterEventKinds[rec.kind] || { name:"町の出来事", tag:"出来事" };
+    const nextPending = g.activeCharacterEvent(state);
+    return modalHead("mail", esc(rec.title)) + `<div class="char-event-dialog">
+      <p class="char-event-meta"><span class="char-event-tag kind-${esc(rec.kind)}">${esc(kind.name)}</span><span>第${rec.week}週</span>${rec.context ? `<span>${esc(rec.context)}</span>` : ""}</p>
+      <div class="char-event-script">${charEventLinesMarkup(rec.lines)}</div>
+      <section class="char-event-outcome">
+        <h4>${rec.status === "skipped" ? "スキップした出来事" : "選んだ対応：" + esc(rec.choiceLabel)}</h4>
+        ${rec.replyLines?.length ? `<div class="char-event-script">${charEventLinesMarkup(rec.replyLines)}</div>` : ""}
+        ${rec.effectsText?.length ? `<ul class="char-event-effects">${rec.effectsText.map(t => `<li>${esc(t)}</li>`).join("")}</ul>` : `<p class="fine">${rec.status === "skipped" ? "この出来事は見送りました。" : "穏やかなひとときを過ごしました。"}</p>`}
+      </section>
+      <div class="actions">${action("close","閉じる","primary")}${nextPending ? action("char-event-open","次の出来事を読む","btn",`data-id="${esc(nextPending.id)}"`) : ""}</div>
+    </div>`;
+  }
+  const ev = (ce.active && (!activeCharEventId || ce.active.id === activeCharEventId))
+    ? ce.active
+    : ce.queue.find(e => e.id === activeCharEventId) || ce.active;
+  if (!ev) return modalHead("mail", "町の出来事") + `<p class="fine">現在表示できる出来事はありません。</p><div class="actions">${action("close","閉じる","primary")}</div>`;
+  const kind = g.characterEventKinds[ev.kind] || { name:"町の出来事", tag:"出来事" };
+  const choicesMarkup = ev.choices?.length
+    ? `<section class="char-event-choices"><h4>どう応える？</h4><div class="char-choice-list">${ev.choices.map(c =>
+        action("char-event-choose", `<strong>${esc(c.label)}</strong><small>${esc(c.hint || "")}</small>`, "catalog-item char-choice-btn", `data-id="${esc(ev.id)}" data-choice="${esc(c.id)}"`)
+      ).join("")}</div></section>`
+    : `<div class="actions">${action("char-event-choose","見届ける","primary",`data-id="${esc(ev.id)}" data-choice="ack"`)}</div>`;
+  return modalHead("mail", esc(ev.title)) + `<div class="char-event-dialog">
+    <p class="char-event-meta"><span class="char-event-tag kind-${esc(ev.kind)}">${esc(kind.name)}</span><span>第${ev.week}週</span>${ev.context ? `<span>${esc(ev.context)}</span>` : ""}</p>
+    <div class="char-event-script">${charEventLinesMarkup(ev.lines)}</div>
+    ${choicesMarkup}
+    <div class="actions char-event-foot">${action("char-event-skip","スキップ","btn",`data-id="${esc(ev.id)}"`)}${action("close","あとで読む","text-btn")}</div>
+  </div>`;
+}
+function charEventHistoryList(entries) {
+  return `<ul class="char-event-history">${entries.map(h => {
+    const kind = g.characterEventKinds[h.kind] || { tag:"出来事" };
+    const outcome = h.status === "skipped" ? "スキップ" : (h.effectsText?.length ? h.effectsText.join("・") : esc(h.choiceLabel));
+    return `<li><div class="char-hist-head"><span class="char-event-tag kind-${esc(h.kind)}">${esc(kind.tag)}</span><b>第${h.week}週 ・ ${esc(h.title)}</b>${action("char-event-review","読み返す","text-btn",`data-id="${esc(h.id)}"`)}</div>
+      <small>${h.status === "skipped" ? "見送り（スキップ）" : "選択：" + esc(h.choiceLabel) + (h.effectsText?.length ? " ／ " + esc(h.effectsText.join("・")) : "")}</small></li>`;
+  }).join("")}</ul>`;
+}
+function characterEventMailboxSection() {
+  const sum = g.characterEventSummary(state);
+  const pending = [...(sum.active ? [sum.active] : []), ...(state.characterEvents?.queue || [])];
+  if (!pending.length && !sum.historyCount && !sum.rumorCount) return "";
+  const pendingHtml = pending.map(ev => {
+    const kind = g.characterEventKinds[ev.kind] || { tag:"出来事" };
+    const faces = (ev.actors || []).map(id => eventActor(id)).filter(Boolean).slice(0, 2).map(p => portrait(p, "mail-face")).join("");
+    return `<article class="char-event-card"><div class="char-notice-head"><span class="char-event-tag kind-${esc(ev.kind)}">${esc(kind.tag)}</span><h4>${esc(ev.title)} <small>第${ev.week}週</small></h4></div>
+      <div class="char-notice-body">${faces ? `<div class="char-notice-faces">${faces}</div>` : ""}<p>${esc(ev.teaser)}</p></div>
+      <div class="actions">${action("char-event-open","読む","primary",`data-id="${esc(ev.id)}"`)}${action("char-event-skip","スキップ","btn",`data-id="${esc(ev.id)}"`)}</div></article>`;
+  }).join("");
+  const rumorsHtml = sum.rumorCount ? `<details class="rules"><summary>集まった町のうわさ（${sum.rumorCount}件）</summary><ul>${sum.rumors.map(r => `<li><small>第${r.week}週</small>　${esc(r.text)}</li>`).join("")}</ul></details>` : "";
+  const histHtml = sum.historyCount ? `<details class="rules"><summary>キャライベント履歴（${sum.historyCount}件）</summary>${charEventHistoryList(state.characterEvents.history.slice(0, 20))}</details>` : "";
+  return `<section class="panel padded char-event-mailbox">${title("book","町の出来事・キャライベント",cap(g.characterEventRates[sum.rate]?.name || "控えめ"))}
+    ${pendingHtml || '<p class="fine">いま届いている町の出来事はありません。</p>'}${rumorsHtml}${histHtml}</section>`;
+}
 function mailbox() {
   const pending = waitingLetters().map(team => {
     const t = team.trip, c = t.pending, sender = who(t.leader);
@@ -455,7 +559,7 @@ function mailbox() {
     ${promotions.map(e => `<p><small>第${e.week}週</small>　${esc(e.message)}</p>`).join("")}</section>` : "";
   return '<p class="pane-intro">隊から届いた相談に返信できます。</p>' +
     (teams().filter(team => team.questOffer).map(questOfferLetter).join("") + pending.join("") || '<p class="fine">返信を待っている隊はありません。</p>') +
-    (pending.length ? waitUntilNextWeek() : "") + teams().map(rescueNotice).join("") + discoveryLetters(false) + guildMail + huntBulletin() + raidBulletin() + specialVisitLetters(false) + morningLetters(false) +
+    (pending.length ? waitUntilNextWeek() : "") + teams().map(rescueNotice).join("") + characterEventMailboxSection() + monsterEventBulletin() + territoryLetters(false) + discoveryLetters(false) + guildMail + huntBulletin() + raidBulletin() + specialVisitLetters(false) + morningLetters(false) +
     (archive.length ? `<details class="rules"><summary>${archiveTitle}（${archive.length}件）</summary><ul>${archive.join("")}</ul></details>` : "");
 }
 function hall() {
@@ -535,12 +639,12 @@ function familyPanel() {
 function roster() {
   const candidate = !who("shion");
   const card = p=>{
-    const visitor = !who(p.id), resting = !g.available(state,p);
+    const visitor = !who(p.id), fort = visitor ? null : g.fortOfMember(state, p.id), resting = !fort && !g.available(state,p);
     const offer = visitor ? g.hireStatus(state,p) : null;
     const owner = teams().find(team => team.party.includes(p.id));
     const unit = owner?.trip?.unit.find(u=>u.id===p.id);
-    const status = visitor?"雇用候補":p.leaveWeek === state.week?"休暇中":unit && owner.phase==="report" ? (unit.injury || unit.state==="severe"?"療養予定":"帰還") :unit && unit.state!=="ok" ? names[unit.state] :resting?"療養中":owner?teamName(owner)+(owner.phase==="explore"?"・遠征中":"・編成中"):"控え";
-    return `<article class="panel roster-card" data-person="${esc(p.id)}">${tag(status,visitor?"gold":resting?"rose":"mint")}${portrait(p)}
+    const status = visitor?"雇用候補":fort?"砦配置・"+g.fortSites[fort.territoryId].name:p.leaveWeek === state.week?"休暇中":unit && owner.phase==="report" ? (unit.injury || unit.state==="severe"?"療養予定":"帰還") :unit && unit.state!=="ok" ? names[unit.state] :resting?"療養中":owner?teamName(owner)+(owner.phase==="explore"?"・遠征中":"・編成中"):"控え";
+    return `<article class="panel roster-card" data-person="${esc(p.id)}">${tag(status,visitor||fort?"gold":resting?"rose":"mint")}${portrait(p)}
       <h2>${esc(g.formalName(p))}</h2><p>${g.jobName(p.job,p.sex)} ・ ${g.traits[p.trait]} ・ Lv.${p.level}</p><p>${ageLabel(p)}</p><p>階級　${esc(g.rankName(state,p))}</p>
       <div class="character-stats"><span>HP <b>${g.outfittedStat(state,p,"hp")}</b></span><span>攻 <b>${g.outfittedStat(state,p,"atk")}</b></span><span>防 <b>${g.outfittedStat(state,p,"def")}</b></span><span>速 <b>${g.outfittedStat(state,p,"spd")}</b></span></div>
       <p class="fine">${visitor?"採集時に薬草＋1個。契約時の週給 "+offer.wage+"G":resting && g.fitWeek(p)>state.week+(selected().phase==="report"?1:0)?"復帰予定：第"+g.fitWeek(p)+"週の始め":"経験値 "+p.xp+" / "+(20*p.level**2)+"　週給 "+g.weeklyWage(p)+"G"}</p>
@@ -574,23 +678,30 @@ function visitorBoard() {
   return `<section class="panel padded guest-board" tabindex="-1">${title("team","今週の来訪者",cap("名声 "+g.fame(state)))}
     <p class="fine">複数のギルドで仕事をする冒険者です。週の前半はホールで会えます。専属契約を結ぶと所属冒険者として編成できます。週後半は一般冒険者向けの継続依頼に出発します。</p>
     <div class="guest-list">${ordered.map(p=>action("guest",portrait(p)+`<span><b>${g.uniqueGuests[p.id] ? "特別な来訪 ・ " : ""}${esc(p.name)}</b><small>${g.jobName(p.job,p.sex)} ・ ${esc(g.rankName(state,p))} ・ ${ageLabel(p)}</small>
-      <small>${p.mission ? g.dungeons[p.mission.dungeon].name+"で「"+g.quests[p.mission.quest].name+"」を受注中" : "ホールに滞在中"}</small></span>`,"btn",`data-id="${p.id}"`)).join("") || "今週の来訪者はいません。"}</div>
-    <details><summary>訪問のうわさ</summary>${Object.values(state.discoveries).filter(n=>n?.rumor).map(n=>`<p>第${n.week}週　${esc(n.message)}</p>`).join("")}${state.registry.filter(p=>g.uniqueGuests[p.id]).map(p=>`<p>${g.jobName(p.job,p.sex)}${esc(p.name)}（${ageLabel(p)}）　${g.uniqueGuests[p.id].invitation}</p>`).join("")}</details>
+      <small>${p.mission ? (p.mission.subjugationId ? esc(g.territoryDefs[p.mission.territoryId].name)+"へ早期討伐に出発中" : esc(g.getDungeon(state, p.mission.dungeon)?.name || p.mission.dungeon)+"で「"+g.quests[p.mission.quest].name+"」を受注中") : "ホールに滞在中"}</small></span>`,"btn",`data-id="${p.id}"`)).join("") || "今週の来訪者はいません。"}</div>
+    <details><summary>訪問のうわさ</summary>${Object.values(state.discoveries).filter(n=>n?.rumor).map(n=>`<p>第${n.week}週　${esc(n.message)}</p>`).join("")}${(state.characterEvents?.rumors || []).slice(0, 8).map(r=>`<p>第${r.week}週　${esc(r.text)}</p>`).join("")}${state.registry.filter(p=>g.uniqueGuests[p.id]).map(p=>`<p>${g.jobName(p.job,p.sex)}${esc(p.name)}（${ageLabel(p)}）　${g.uniqueGuests[p.id].invitation}</p>`).join("")}</details>
     ${market.returns.length || market.gold ? `<details><summary>町に届いた分け前</summary>
-      ${market.returns.map(r=>`<p>${esc(r.name)}が「${g.quests[r.quest].name}」から帰還。町に${g.items[g.quests[r.quest].item].name}1個と${r.gold}Gを納めました。</p>`).join("")}
-      ${action("market",`金庫と倉庫へ（${market.gold}G・薬草${market.herb}・鉱石${market.ore}）`,"btn",market.gold?"":"disabled")}</details>` : ""}</section>`;
+      ${market.returns.map(r=>r.subjugation
+        ? `<p>${esc(r.name)}が早期討伐「${esc(r.title)}」から帰還（${r.success ? "討伐成功・" + g.items[r.lootItem || "ore"].name + "1個と" + r.gold + "G" : "撤退"}）。</p>`
+        : `<p>${esc(r.name)}が「${g.quests[r.quest].name}」から帰還。町に${g.items[g.quests[r.quest].item].name}1個と${r.gold}Gを納めました。</p>`).join("")}
+      ${action("market",`金庫と倉庫へ（${market.gold}G・薬草${market.herb}・鉱石${market.ore}）`,"btn",market.gold || market.herb || market.ore ? "" : "disabled")}</details>` : ""}</section>`;
 }
 function guestDetail() {
   const p = g.visitorList(state).find(p=>p.id===guestId);
   if (!p) return modalHead("team","今週の訪問は終わりました");
   const status = g.scoutStatus(state,p,guestOffer);
   const unique = g.uniqueGuests[p.id];
+  const visitStoryDone = unique ? state.characterEvents?.history?.find(h => h.templateId === "visit_" + p.id && h.status === "resolved") : null;
   return modalHead("team",esc(p.name)+"の登録票")+`<div class="character-detail"><section>
     ${portrait(p)}<p>${unique ? "特別な来訪者" : "一般冒険者"} ・ ${g.jobName(p.job,p.sex)} ・ ${g.traits[p.trait]} ・ Lv.${p.level}</p>
     <p>${esc(p.backstory || "他のギルドの仕事も引き受け、町を行き来している。")}</p>
-    <p>得意技　${p.skills.map(id=>g.abilities[id].name).join("・")}</p></section>
+    <p>得意技　${p.skills.map(id=>g.abilities[id].name).join("・")}</p>
+    ${unique ? (visitStoryDone
+      ? `<p class="fine">来訪時の語らい済み（${esc(visitStoryDone.choiceLabel)}） ${action("char-event-review","やり取りを読み返す","text-btn",`data-id="${esc(visitStoryDone.id)}"`)}</p>`
+      : `<div class="actions">${action("unique-visit-talk","来訪者と話す（固有の出会い）","primary",`data-id="${esc(p.id)}"`)}</div>`) : ""}</section>
     <section><h3>専属契約の交渉</h3><p>この町で終えた依頼 ${p.contacts || 0}件 ・ ギルドの信用 ${state.metrics[1]}</p>
     ${status.negotiation ? `<p>タナカが交渉に同席しています（評価 ＋${status.negotiation}）。</p>` : ""}
+    ${status.storyBonus ? `<p>来訪時のやり取りで好印象を得ています（評価 ＋${status.storyBonus}）。</p>` : ""}
     ${unique ? `<p>固有条件（${status.qualified ? "達成" : "未達成"}）　${unique.invitation}</p>` : ""}
     <label>提示する条件<select id="guest-offer">${Object.entries(g.offers).map(([id,o])=>
       `<option value="${id}" ${id===guestOffer?"selected":""}>${o.name} ${g.offerPrice(p,id)}G</option>`).join("")}</select></label>
@@ -654,7 +765,11 @@ function jobPanel(p,away) {
     <h4>ほかの転職先と条件</h4>${others}</section>`;
 }
 function characterProgress(p) {
+  const fort = g.fortOfMember(state, p.id);
   const away = g.awayMember(state,p.id), points = g.freePoints(p);
+  const fortBanner = fort ? `<section class="fort-member-banner"><h3>${icon("shield",16)} 砦に配置中（街を離れています）</h3>
+    <p>現在 <strong>${esc(g.fortSites[fort.territoryId].name)}</strong>（${esc(g.territoryDefs[fort.territoryId].name)}）の守り手として赴任中です。遠征編成や街での育成・転職を行うには配置を解除してください。</p>
+    <div class="actions">${action("recall-fort","街へ呼び戻す","primary",`data-territory="${fort.territoryId}" data-person="${p.id}"`)}${action("territory","配置先の砦を見る","btn",`data-id="${fort.territoryId}"`)}</div></section>` : "";
   const rows = Object.entries(g.statGains).map(([key,gain]) =>
     `<div><span>${g.effectNames[key]} <b>${g.outfittedStat(state,p,key)}</b><small>配分 ${p.allocation[key]} pt</small></span>
       ${action("allocate",`＋${gain}`,"btn",`data-id="${key}" aria-label="${g.effectNames[key]}に1ポイント配分" ${away || !points ? "disabled" : ""}`)}</div>`).join("");
@@ -664,9 +779,9 @@ function characterProgress(p) {
       `data-id="${id}" aria-label="${g.abilities[id].name}を習得" ${away || p.skills.length >= g.skillLimit ? "disabled" : ""}`)}</div>`).join("");
   const counts = new Map();
   for (const e of p.career) if (e.quest) counts.set(e.quest,(counts.get(e.quest) || 0) + 1);
-  return ageDetails(p) + relationshipPanel(p) + examPanel(p) + `<section><h3>能力配分 <small>残り ${points} pt</small></h3>
+  return fortBanner + ageDetails(p) + relationshipPanel(p) + examPanel(p) + `<section><h3>能力配分 <small>残り ${points} pt</small></h3>
     <p>${g.jobName(p.job,p.sex)} ・ Lv.${p.level} ・ 経験値 ${p.xp} / ${20*p.level**2}</p>
-    <p class="fine">${away ? "遠征中です。育成は帰還後にできます。" : "1レベルにつき2ポイント。表示値には装備と士気の効果も含みます。"}</p>
+    <p class="fine">${fort ? "砦に配置中です。育成は配置解除後にできます。" : away ? "遠征中です。育成は帰還後にできます。" : "1レベルにつき2ポイント。表示値には装備と士気の効果も含みます。"}</p>
     <p>${moraleText(p)}。士気70以上で能力1.1倍、30以下で0.9倍。依頼達成で＋6、未達で−4、負傷して帰るとさらに−4。週末に町にいる仲間は、士気の高い人が低い人より多いと満足度＋1、少ないと−1。</p>
     <div class="training-rows">${rows}</div>
     ${action("reset-allocation",`配分を戻す（${g.resetCost} G）`,"btn",away || !state.allowStatReset || !g.spentPoints(p) || g.guildGold(state) < g.resetCost ? "disabled" : "")}
@@ -933,6 +1048,7 @@ function journalPage() {
       `<li><b>第${r.week}週　ギルド金庫 ＋${r.total} G</b><br>${tourismDetails(r)}</li>`).join("")}</ul></details>` : "") +
     state.endgame.reports.map(huntReport).join("") +
     state.raids.reports.map(r => `<details class="panel archive"><summary>第${r.week}週の町の防衛</summary><p>${raidReport(r)}</p></details>`).join("") +
+    (state.characterEvents?.history?.length ? `<details class="panel archive"><summary>ギルドの日常・キャライベント履歴（${state.characterEvents.history.length}件）</summary>${charEventHistoryList(state.characterEvents.history)}</details>` : "") +
     state.milestones.map(e => `<p class="panel padded">第${e.week}週　${esc(e.message)}</p>`).join("") +
     state.alumni.slice().reverse().map(p => `<details class="panel archive"><summary>第${p.departure.week}週　${esc(p.departure.message)}</summary>
       <p>${ageLabel(p)}</p><ol class="logs">${p.career.map(e => `<li><small>第${e.week}週</small>${esc(e.message)}</li>`).join("")}</ol></details>`).join("") +
@@ -978,7 +1094,9 @@ function expeditionPeople(t) {
     .map(u => ({ ...u, name:g.familiarName(who(u.id)), voice:who(u.id), maxHP:g.outfittedStat(state,who(u.id),"hp"), sprite: g.characterArt(who(u.id)).stack }));
 }
 const townViewKey = "komorebi-town-view";
-let townZoom = 1, townStep = 0, townCamera = GuildVoxel.townCamera(townStep);
+const townMaxZoom = GuildScenery.maxWorldZoom || GuildScenery.maxTownZoom;
+let townZoom = 1.5, townStep = 0, townCamera = GuildVoxel.townCamera(townStep);
+let showTerritories = true, selectedTerritoryId = null;
 try {
   const savedView = JSON.parse(localStorage.getItem(townViewKey));
   if (Number.isInteger(savedView?.step)) {
@@ -989,16 +1107,120 @@ try {
 
 // Once surveyed, the outer territory remains part of the simulation in either view.
 if (townCamera) state.town.outerTerritory = true;
+function territoryOverlayData() {
+  return Object.keys(g.territoryDefs).map(id => {
+    const snap = g.territorySnapshot(state, id);
+    const faction = snap.displayDominant && g.monsterFactions[snap.displayDominant];
+    const leadApproach = snap.approaches.find(a => a.kind === "hyakki") || snap.approaches[0] || null;
+    const growthStage = Math.max(
+      snap.staticGrowth?.stage || 0,
+      ...snap.emergentDungeons.map(d => d.stage || 0),
+      0
+    );
+    return {
+      id,
+      status: snap.displayStatus,
+      dominant: snap.displayDominant,
+      factionColor: faction?.color || null,
+      tension: snap.displayTension,
+      activeSub: !!snap.activeSub,
+      observed: !!snap.displayStatus,
+      fresh: snap.fresh,
+      emergentCount: snap.emergentDungeons.length,
+      growthStage,
+      approach: leadApproach ? {
+        id: leadApproach.id,
+        kind: leadApproach.kind,
+        step: leadApproach.step,
+        totalSteps: leadApproach.totalSteps,
+        ratio: Math.min(1, leadApproach.step / Math.max(1, leadApproach.totalSteps))
+      } : null
+    };
+  });
+}
+function fortOverlayData() {
+  return g.fortSummary(state).list.map(f => ({
+    id: f.territoryId,
+    territoryId: f.territoryId,
+    level: f.level,
+    damaged: f.damaged,
+    supplied: f.supplied,
+    operational: f.operational,
+    garrisonCount: f.garrison.length,
+    maxGarrison: f.maxGarrison,
+    sprite: f.sprite
+  }));
+}
+function fortMapData() {
+  const sites = state.forts?.sites;
+  if (!sites || !Object.keys(sites).length) return null;
+  const map = {};
+  for (const f of g.fortSummary(state).list) {
+    map[f.territoryId] = { territoryId: f.territoryId, level: f.level, damaged: f.damaged, sprite: f.sprite };
+  }
+  return map;
+}
+function fortMarkerPosition(id) {
+  const view = GuildVoxel.views.world;
+  const [x, y] = GuildVoxelMaps.fortPoint(id, townCamera);
+  return `left:${100 * x / view.width}%;top:${100 * y / view.height}%`;
+}
+function fortMarkers() {
+  const list = g.fortSummary(state).list;
+  if (!list.length) return "";
+  return list.map(f => {
+    const stateClass = f.damaged ? "is-damaged" : !f.garrison.length ? "is-unmanned" : !f.supplied ? "is-short" : "is-active";
+    const stateText = f.damaged ? "損壊・要修理" : !f.garrison.length ? "無人" : !f.supplied ? "補給不足" : `守備${f.garrison.length}/${f.maxGarrison}`;
+    const aria = `${f.siteName}、Lv.${f.level}、${stateText}、耐久${f.hp}/${f.maxHP}`;
+    return action("territory",
+      `<span class="fort-shield" aria-hidden="true"></span><strong>${esc(f.siteName)}</strong><small>Lv.${f.level} ・ ${stateText}</small>`,
+      `fort-marker ${stateClass}`,
+      `data-id="${f.territoryId}" aria-haspopup="dialog" aria-label="${esc(aria)}" style="${fortMarkerPosition(f.territoryId)}"`);
+  }).join("");
+}
+function territoryMarkerPosition(id) {
+  const view = GuildVoxel.views.world;
+  const [x, y] = GuildVoxelMaps.territoryPoint(id, townCamera);
+  return `left:${100 * x / view.width}%;top:${100 * y / view.height}%`;
+}
+function territoryMarkers() {
+  if (!showTerritories) return "";
+  return Object.keys(g.territoryDefs).map(id => {
+    const snap = g.territorySnapshot(state, id);
+    const status = snap.displayStatus || "unknown";
+    const statusLabel = snap.displayStatus ? g.territoryStatuses[snap.displayStatus].short : "未偵察";
+    const faction = snap.displayDominant ? g.monsterFactions[snap.displayDominant].name : "情報なし";
+    const leadApproach = snap.approaches.find(a => a.kind === "hyakki") || snap.approaches[0] || null;
+    const maxStage = Math.max(snap.staticGrowth?.stage || 0, ...snap.emergentDungeons.map(d => d.stage || 0), 0);
+    const approachBadge = leadApproach
+      ? (leadApproach.kind === "hyakki"
+        ? ` ・ 百鬼夜行あと${Math.max(1, leadApproach.totalSteps - leadApproach.step)}週`
+        : ` ・ 接近あと${Math.max(1, leadApproach.totalSteps - leadApproach.step)}週`)
+      : "";
+    const dungeonBadge = maxStage >= 3
+      ? " ・ 洞臨界!"
+      : (snap.emergentDungeons.length ? ` ・ 新洞${maxStage ? "成長" + maxStage : ""}` : (maxStage ? ` ・ 洞成長${maxStage}` : ""));
+    const subBadge = snap.activeSub
+      ? (snap.activeSub.status === "assigned" ? " ・ 討伐向かう" : " ・ 討伐募集中")
+      : "";
+    const aria = `${snap.def.name}、${statusLabel}、${faction}${approachBadge}${dungeonBadge}${subBadge}`;
+    return action("territory",
+      `<span class="territory-dot" aria-hidden="true"></span><strong>${esc(snap.def.name)}</strong><small>${statusLabel}${snap.displayDominant ? " ・ " + esc(faction) : ""}${approachBadge}${dungeonBadge}${subBadge}</small>`,
+      `territory-marker status-${status}${snap.activeSub ? " has-sub" : ""}${leadApproach ? (leadApproach.kind === "hyakki" ? " has-hyakki" : " has-approach") : ""}${maxStage >= 3 ? " has-critical" : ""}${snap.displayStatus && !snap.fresh ? " stale" : ""}`,
+      `data-id="${id}" aria-haspopup="dialog" aria-label="${esc(aria)}" style="${territoryMarkerPosition(id)}"`);
+  }).join("");
+}
 function markerPosition(id) {
-  const view = GuildVoxel.views.town;
+  const view = GuildVoxel.views.world, townView = GuildVoxel.views.town;
+  const { offsetX, offsetY } = view;
   if (id === "hill") {
     const [x,y] = GuildVoxelMaps.hillPoint(townCamera);
-    return `left:${100*x/view.width}%;top:${100*y/view.height}%`;
+    return `left:${100*(x+offsetX)/view.width}%;top:${100*(y+offsetY)/view.height}%`;
   }
   const site = id === "hall" ? GuildVoxelMaps.hallSite :
-    GuildVoxel.projectGround(...GuildVoxelMaps.plotCenter(g.allPlots.find(p=>p.id===id)),0,view);
+    GuildVoxel.projectGround(...GuildVoxelMaps.plotCenter(g.allPlots.find(p=>p.id===id)),0,townView);
   const [x,y] = townCamera ? townCamera.project(...site) : site;
-  return `left:${100*x/view.width}%;top:${100*y/view.height}%`;
+  return `left:${100*(x+offsetX)/view.width}%;top:${100*(y+offsetY)/view.height}%`;
 }
 function changeTownView(stack,delta=0) {
   const next = GuildVoxel.townCamera(townStep + delta);
@@ -1009,6 +1231,10 @@ function changeTownView(stack,delta=0) {
   townScene.stop.setCamera(townCamera);
   for (const marker of townScene.viewport.querySelectorAll(".plot-marker"))
     marker.style.cssText = markerPosition(marker.dataset.id);
+  for (const marker of townScene.viewport.querySelectorAll(".territory-marker"))
+    marker.style.cssText = territoryMarkerPosition(marker.dataset.id);
+  for (const marker of townScene.viewport.querySelectorAll(".fort-marker"))
+    marker.style.cssText = fortMarkerPosition(marker.dataset.id);
   const controls = $(".town-view-controls");
   for (const button of controls.querySelectorAll("[data-action=town-mode]"))
     button.setAttribute("aria-pressed",String(stack === (button.dataset.id === "stack")));
@@ -1022,12 +1248,13 @@ function updateTownZoom(value) {
   const controls = $(".town-zoom");
   controls.querySelector("output").textContent = Math.round(value*100)+"%";
   controls.querySelector('[data-id="-1"]').disabled = value <= 1;
-  controls.querySelector('[data-id="1"]').disabled = value >= GuildScenery.maxTownZoom;
+  controls.querySelector('[data-id="1"]').disabled = value >= townMaxZoom;
 }
 function townViewControls() {
   return `<div class="town-view-controls" role="group" aria-label="町の表示">
     ${action("town-mode","立体地形","btn",`data-id="stack" aria-pressed="${!!townCamera}"`)}
     ${action("town-mode","水彩地図","btn",`data-id="paint" aria-pressed="${!townCamera}"`)}
+    ${action("toggle-territories","勢力図","btn",`aria-pressed="${showTerritories}"`)}
     <div class="town-turns" role="group" aria-label="視点の回転">
     ${action("town-turn","↶","btn",`data-id="-1" aria-label="左に回転" ${townCamera?"":"disabled"}`)}
     <output>${townCamera ? townStep*360/GuildVoxel.directions+"°" : "固定"}</output>
@@ -1035,7 +1262,7 @@ function townViewControls() {
     <div class="town-zoom" role="group" aria-label="町のズーム">
     ${action("town-zoom","−","btn",`data-id="-1" aria-label="町を縮小" ${townZoom<=1?"disabled":""}`)}
     <output>${Math.round(townZoom*100)}%</output>
-    ${action("town-zoom","＋","btn",`data-id="1" aria-label="町を拡大" ${townZoom>=GuildScenery.maxTownZoom?"disabled":""}`)}</div></div>`;
+    ${action("town-zoom","＋","btn",`data-id="1" aria-label="町を拡大" ${townZoom>=townMaxZoom?"disabled":""}`)}</div></div>`;
 }
 function plotMarkers() {
   const hallDamage = state.town.repairs.hall;
@@ -1060,9 +1287,9 @@ function plotMarkers() {
 }
 function panorama(kind, label) {
   const town = kind === "town";
-  const {width,height} = town ? GuildVoxel.views.town : {width:900,height:300};
-  return `<div class="panorama-scroll ${kind}-scroll" ${town ? `data-mode="${townCamera ? "stack" : "paint"}" style="--town-zoom:${townZoom}" tabindex="0" role="region" aria-label="町の区画図。拡大中はドラッグまたは矢印キーで移動できます"` : ""}>
-    <div class="panorama"><canvas width="${width}" height="${height}" data-scene="${kind}" role="img" aria-label="${esc(label)}"></canvas><div class="scene-bubble" hidden><b></b><span></span></div>${town ? plotMarkers() : ""}</div></div>`;
+  const {width,height} = town ? GuildVoxel.views.world : {width:900,height:300};
+  return `<div class="panorama-scroll ${kind}-scroll" ${town ? `data-mode="${townCamera ? "stack" : "paint"}" ${townZoom>1?"data-zoomed ":""}style="--town-zoom:${townZoom}" tabindex="0" role="region" aria-label="町と周辺地域の地図。ドラッグ・ズームまたは矢印キーで外の世界まで見渡せます"` : ""}>
+    <div class="panorama"><canvas width="${width}" height="${height}" data-scene="${kind}" role="img" aria-label="${esc(label)}"></canvas><div class="scene-bubble" hidden><b></b><span></span></div>${town ? plotMarkers() + territoryMarkers() + fortMarkers() : ""}</div></div>`;
 }
 function sceneHead(symbol, section, name, detail) {
   return `<div class="scene-head"><div><span class="small-kicker">${icon(symbol,15)}${section}</span><h1>${name}</h1></div>${detail}</div>`;
@@ -1137,7 +1364,8 @@ function defensePanel(site,kind) {
 }
 function raidReport(r) {
   const losses = r.damaged.length ? r.damaged.map(id=>esc(siteName(id))).join("・")+"が損傷" : "建物の被害なし";
-  return `第${r.week}週 ・ ${g.roadNames[r.road]}の${r.surprise ? "奇襲" : "襲撃"}　${r.repelled ? "撃退" : "防衛戦終了"}（討伐 ${r.ore}/${r.count}体）${r.knights ? " ・ 騎士団派遣" : ""}<br>${losses}。略奪 ${r.gold} G・食料 ${r.food}、満足度 −${r.discontent}。${r.injured.length ? "負傷："+r.injured.map(esc).join("・")+"。" : ""} 工房用の倉庫へ鉱石 ${r.ore}・薬草 ${r.herb}。信用 ＋${r.credit}。${r.subsidy ? "交易会館から修理資金 "+r.subsidy+" G。" : ""}${raidContributions(r)}`;
+  const label = r.hyakki ? "百鬼夜行" : (r.surprise ? "奇襲" : "襲撃");
+  return `第${r.week}週 ・ ${g.roadNames[r.road]}の${label}　${r.repelled ? "撃退" : "防衛戦終了"}（討伐 ${r.ore}/${r.count}体）${r.knights ? " ・ 騎士団派遣" : ""}<br>${losses}。略奪 ${r.gold} G・食料 ${r.food}、満足度 −${r.discontent}。${r.injured.length ? "負傷："+r.injured.map(esc).join("・")+"。" : ""} 工房用の倉庫へ鉱石 ${r.ore}・薬草 ${r.herb}。信用 ＋${r.credit}。${r.subsidy ? "交易会館から修理資金 "+r.subsidy+" G。" : ""}${raidContributions(r)}`;
 }
 function raidDays() {
   const warning = state.raids.warning;
@@ -1171,13 +1399,46 @@ function huntBulletin() {
     <p>報酬　${boss.gold} G・天鯨の銀鱗 ×2・ギルド偉業32点</p><div class="actions">${choices.join("")}</div>
     <p>参加 ${hunt.teams.length}隊　${action("launch-hunt",due ? "選んだ隊で討伐する" : "第"+hunt.due+"週に出撃可能","primary",ready ? "" : "disabled")}</p></section>`;
 }
+function monsterEventBulletin() {
+  const summary = g.monsterEventSummary(state);
+  const { approaches, emergentDungeons, grownStaticDungeons } = summary;
+  const urgentDungeons = [...emergentDungeons, ...grownStaticDungeons].filter(d => d.stage >= 2);
+  if (!approaches.length && !urgentDungeons.length) return "";
+  const approachCards = approaches.map(app => {
+    const def = g.territoryDefs[app.territoryId];
+    const hyakki = app.kind === "hyakki";
+    const leftText = app.remainingWeeks <= 0 ? "街道外縁に待機中（まもなく到達）" : `到達まで約 ${app.remainingWeeks} 週`;
+    const partyButtons = teams().map((team, i) => {
+      const num = i + 1, issue = g.interceptApproachStatus(state, app.id, num);
+      return action("intercept-approach", `${teamName(team)}で迎撃`, hyakki ? "primary" : "btn", `data-id="${app.id}" data-party="${num}" ${issue ? `disabled title="${esc(issue)}"` : ""}`);
+    }).join("");
+    return `<article class="approach-card ${hyakki ? "is-hyakki" : "is-horde"}">
+      <div>
+        <span class="territory-pill ${hyakki ? "status-hyakki" : "status-danger"}">${hyakki ? "百鬼夜行" : "接近中"}</span>
+        <strong>${esc(app.title)}</strong>
+        <p class="fine">${esc(def.name)} → ${g.roadNames[app.road]}方面 ／ 推定 ${app.count} 体 ／ ${leftText}${app.intercepts.length ? `（迎撃済み ${app.intercepts.length}回）` : ""}</p>
+        <p class="fine">${hyakki ? "防衛施設の増強、討伐隊の迎撃派遣、または発生元ダンジョンの踏破で勢力を削ぎ・食い止められます。" : "生息域から早期討伐依頼を出すか、討伐隊を迎撃に出すと到達前に止められます。"}</p>
+      </div>
+      <div class="actions">${partyButtons}${action("territory","生息域で対策する","text-btn",`data-id="${app.territoryId}"`)}</div>
+    </article>`;
+  }).join("");
+  const growthCards = urgentDungeons.map(d => {
+    const st = g.dungeonGrowthStages[d.stage];
+    return `<p class="dungeon-omen-row"><span class="territory-pill ${d.stage >= 3 ? "status-hyakki" : "status-tense"}">${st.short}</span> <strong>${esc(d.name)}</strong>（現在 ${d.floors} 層）— ${esc(st.note)}</p>`;
+  }).join("");
+  const hasHyakki = approaches.some(a => a.kind === "hyakki") || urgentDungeons.some(d => d.stage >= 3);
+  return `<section class="${hasHyakki ? "raid-bulletin hyakki-bulletin" : "raid-bulletin approach-bulletin"}">
+    ${title(hasHyakki ? "shield" : "compass", hasHyakki ? "重大な異変：百鬼夜行・ダンジョン臨界の兆し" : "接近する脅威・ダンジョン成長の兆し")}
+    ${approachCards}${growthCards}
+  </section>`;
+}
 function raidBulletin() {
   const {warning,active} = state.raids;
-  if (warning) return `<section class="raid-bulletin">${title("mail",warning.observed ? "天文台の襲撃予報" : "斥候からの伝書")}<p>第${warning.dueWeek ?? state.week}週、<b class="raid-days">${raidDays()}</b>日後に${g.roadNames[warning.road]}から襲撃の兆し。${warning.observed ? `敵は${warning.count}体。ヌシ${warning.boss ? "あり" : "なし"}。` : `斥候の見立ては約${warning.count}体です。`}${warning.outer ? "立体地形図で" + g.defenseSpots.filter(p=>p.road===warning.road).map(p=>p.name).join("・") + "などの防衛専用地を選べます。" : ""}</p>${raidScouting(warning)}${guardAssignments(warning)}<div class="actions">${teams().filter(team=>team.phase==="prep" && team.decisionWeek!==state.week && team.party.length).map(team=>action("hold",teamName(team)+"を町に残す","btn",`data-party="${g.partyNumber(state,team)}"`)).join("")}</div></section>`;
+  if (warning) return `<section class="${warning.hyakki ? "raid-bulletin hyakki-bulletin" : "raid-bulletin"}">${title("mail",warning.hyakki ? "緊急警報：百鬼夜行が街道に迫る！" : (warning.observed ? "天文台の襲撃予報" : "斥候からの伝書"))}<p>第${warning.dueWeek ?? state.week}週、<b class="raid-days">${raidDays()}</b>日後に${g.roadNames[warning.road]}から${warning.hyakki ? "<strong>百鬼夜行</strong>の大規模襲撃" : "襲撃の兆し"}${warning.sourceDungeonName ? "（" + esc(warning.sourceDungeonName) + "から溢れた魔物の大群）" : (warning.sourceTerritory ? "（" + esc(g.territoryDefs[warning.sourceTerritory].name) + "の危険勢力から波及）" : "")}。${warning.observed || warning.hyakki ? `敵は${warning.count}体。ヌシ${warning.boss ? "あり" : "なし"}。` : `斥候の見立ては約${warning.count}体です。`}${warning.outer ? "立体地形図で" + g.defenseSpots.filter(p=>p.road===warning.road).map(p=>p.name).join("・") + "などの防衛専用地を選べます。" : ""}</p>${raidScouting(warning)}${guardAssignments(warning)}<div class="actions">${teams().filter(team=>team.phase==="prep" && team.decisionWeek!==state.week && team.party.length).map(team=>action("hold",teamName(team)+"を町に残す","btn",`data-party="${g.partyNumber(state,team)}"`)).join("")}</div></section>`;
   if (!active) return "";
   const fallen = active.enemies.filter(e=>!e.hp).length;
   const defenders = g.raidDefenders(state);
-  return `<section class="raid-bulletin">${title("shield",g.roadNames[active.road]+(active.surprise ? "から奇襲" : "で迎撃中"))}<p>討伐 ${fallen} / ${active.count}体 ・ 町の守り手 ${defenders.map(p=>esc(p.name)).join("・") || "なし"}${active.knights ? " ・ 城の騎士団が参戦" : ""}${active.boss ? " ・ ヌシ出現" : ""}${active.kinds && active.routeVersion===2 ? " ／ "+[...new Set(active.kinds)].map(kind=>g.foes[kind].name).join("・") : ""}</p>${active.routeVersion===2 ? defenders.map((p,i)=>esc(p.name)+" → "+g.guardPosts[g.guardPost(active,p,i).key]).join(" ／ ") + raidContributions(active) : ""}<div class="actions">${teams().filter(t=>t.phase==="explore" && !t.trip.rescue).map(t=>action("raid-recall",teamName(t)+"を緊急帰還","btn",`data-id="${g.partyNumber(state,t)}"`)).join("")}</div></section>`;
+  return `<section class="${active.hyakki ? "raid-bulletin hyakki-bulletin" : "raid-bulletin"}">${title("shield",g.roadNames[active.road]+(active.hyakki ? "で百鬼夜行を迎撃中！" : (active.surprise ? "から奇襲" : "で迎撃中")))}<p>討伐 ${fallen} / ${active.count}体 ・ 町の守り手 ${defenders.map(p=>esc(p.name)).join("・") || "なし"}${active.sourceDungeonName ? " ・ " + esc(active.sourceDungeonName) + "から溢れ" : (active.sourceTerritory ? " ・ " + esc(g.territoryDefs[active.sourceTerritory].name) + "から波及" : "")}${active.knights ? " ・ 城の騎士団が参戦" : ""}${active.boss ? " ・ ヌシ出現" : ""}${active.kinds && active.routeVersion===2 ? " ／ "+[...new Set(active.kinds)].map(kind=>g.foes[kind].name).join("・") : ""}</p>${active.routeVersion===2 ? defenders.map((p,i)=>esc(p.name)+" → "+g.guardPosts[g.guardPost(active,p,i).key]).join(" ／ ") + raidContributions(active) : ""}<div class="actions">${teams().filter(t=>t.phase==="explore" && !t.trip.rescue).map(t=>action("raid-recall",teamName(t)+"を緊急帰還","btn",`data-id="${g.partyNumber(state,t)}"`)).join("")}</div></section>`;
 }
 function raidAftermath() {
   const jobs = Object.keys(state.town.repairs);
@@ -1193,11 +1454,212 @@ function townRaidScene() {
   return {raid,defenders:g.raidDefenders(state),fraction:Math.min(1,(raid.elapsed+extra)/g.raidBeat)};
 }
 
+function subjugationBoardList(subs) {
+  return `<div class="subjugation-board"><h3>${icon("swords",17)} 発令中の早期討伐依頼</h3>
+    <p class="fine">所属パーティーを派遣できるほか、未受注のまま週後半を迎えると条件を満たす一般冒険者も受注して向かいます。</p>
+    <div class="subjugation-list">${subs.map(sub => {
+      const def = g.territoryDefs[sub.territoryId];
+      const assigneeText = sub.status === "assigned" && sub.assignee
+        ? (sub.assignee.kind === "guest" ? `一般冒険者 ${esc(sub.assignee.name)} が向かっています` : `${esc(sub.assignee.name)} が討伐中`)
+        : `募集中（第${sub.expiresWeek}週まで）`;
+      const partyButtons = sub.status === "open" ? teams().map((team,i) => {
+        const num = i + 1, issue = g.subjugationPartyStatus(state, sub.id, num);
+        return action("subjugation-party", `${teamName(team)}を派遣`, "btn", `data-id="${sub.id}" data-party="${num}" ${issue ? `disabled title="${esc(issue)}"` : ""}`);
+      }).join("") : "";
+      return `<article class="subjugation-card"><div><strong>${esc(sub.title)}</strong>
+        <p class="fine">${esc(def.name)}（${def.direction}） ／ 報奨 ${sub.reward} G ／ 必要階級 ${esc(g.rankLabel(state,sub.rank))}以上 ／ ${assigneeText}</p></div>
+        <div class="actions">${partyButtons}${sub.status === "open" ? action("cancel-subjugation","依頼を取り下げる","text-btn",`data-id="${sub.id}"`) : ""}${action("territory","生息域を見る","text-btn",`data-id="${sub.territoryId}"`)}</div></article>`;
+    }).join("")}</div></div>`;
+}
+function territoryOverviewPanel() {
+  const snaps = Object.keys(g.territoryDefs).map(id => g.territorySnapshot(state, id));
+  const counts = { danger:0, tense:0, coexist:0, unknown:0 };
+  for (const s of snaps) counts[s.displayStatus || "unknown"]++;
+  const ev = g.monsterEventSummary(state);
+  const forts = g.fortSummary(state);
+  const activeSubs = (state.territories?.subjugations || []).filter(q => q.status === "open" || q.status === "assigned");
+  const recentSubs = (state.territories?.subjugations || []).filter(q => q.status === "completed" || q.status === "failed").slice(0, 3);
+  return `<section class="panel padded territory-panel">${title("compass","モンスター生息域・勢力図・辺境の砦",`<div class="actions">${action("scout-patrol","広域偵察を送る","btn")}</div>`)}
+    <p class="fine">街の外の各生息域ではモンスター勢力が共存・対立・拡大します。偵察・早期討伐に加え、生息域を選んで<strong>砦</strong>を建て所属冒険者を配置すると、周辺の魔物をある程度自動で撃退して生息域を安定化してくれます。</p>
+    <div class="territory-summary">
+      <span class="territory-pill status-danger">危険 ${counts.danger}</span>
+      <span class="territory-pill status-tense">緊張 ${counts.tense}</span>
+      <span class="territory-pill status-coexist">共存 ${counts.coexist}</span>
+      <span class="territory-pill status-unknown">未偵察 ${counts.unknown}</span>
+      ${forts.count ? `<span class="territory-pill status-fort">砦 ${forts.count}か所（配置 ${forts.garrisonCount}人 ・ 維持 ${forts.totalGoldUpkeep}G/週${forts.totalFoodUpkeep ? "・食料" + forts.totalFoodUpkeep : ""}）</span>` : ""}
+      ${ev.approaches.length ? `<span class="territory-pill status-hyakki">接近中 ${ev.approaches.length}</span>` : ""}
+      ${ev.emergentDungeons.length ? `<span class="territory-pill status-emergent">湧出洞 ${ev.emergentDungeons.length}</span>` : ""}
+    </div>
+    ${activeSubs.length ? subjugationBoardList(activeSubs) : ""}
+    <div class="territory-grid">${snaps.map(snap => {
+      const status = snap.displayStatus || "unknown";
+      const statusLabel = snap.displayStatus ? g.territoryStatuses[snap.displayStatus].short : "未偵察";
+      const faction = snap.displayDominant ? g.monsterFactions[snap.displayDominant].name : "未確認";
+      const leadApp = snap.approaches[0];
+      const fortBit = snap.fort
+        ? (snap.fort.damaged ? `砦Lv.${snap.fort.level}損壊` : snap.fort.garrison.length ? `砦Lv.${snap.fort.level}・守備${snap.fort.garrison.length}/${snap.fort.maxGarrison}` : `砦Lv.${snap.fort.level}・無人`)
+        : "";
+      const extraBits = [
+        fortBit,
+        leadApp ? (leadApp.kind === "hyakki" ? "百鬼夜行接近中" : "群れ接近中") : "",
+        snap.emergentDungeons.length ? `湧出洞×${snap.emergentDungeons.length}` : "",
+        snap.staticGrowth ? `洞成長${snap.staticGrowth.stage}` : "",
+        snap.activeSub ? "討伐発令中" : ""
+      ].filter(Boolean).join(" ／ ");
+      return action("territory",
+        `<span class="territory-card-head"><span class="territory-pill status-${status}">${statusLabel}</span><small>${snap.def.direction}・${g.roadNames[snap.def.road]}方面</small></span>
+        <strong>${esc(snap.def.name)}</strong>
+        <small>${esc(faction)}${snap.displayTension != null ? " ／ 緊張 " + snap.displayTension : ""}${extraBits ? " ／ " + extraBits : ""}</small>`,
+        `territory-card status-${status}${leadApp ? " has-approach" : ""}${snap.fort?.operational ? " has-fort" : ""}`, `data-id="${snap.id}"`);
+    }).join("")}</div>
+    ${recentSubs.length ? `<details class="rules"><summary>直近の早期討伐結果（${recentSubs.length}件）</summary>${recentSubs.map(q =>
+      `<p><small>第${q.result?.week ?? q.issuedWeek}週 ・ ${esc(q.title)}</small><br>${esc(q.result?.summary || "")}</p>`).join("")}</details>` : ""}
+  </section>`;
+}
+function fortSectionHtml(def, fort) {
+  if (!fort) {
+    const q = g.fortBuildQuote(state, def.id);
+    return `<section class="territory-section fort-section"><h3>${icon("shield",16)} 辺境の砦を建設</h3>
+      <p class="fine">この生息域に<strong>${esc(q.name)}</strong>（${q.levelSpec.name}・配置枠 ${q.levelSpec.maxGarrison}人）を建てられます。所属冒険者を配置すると、近づく危険なモンスターをある程度まで自動で撃退し、周辺の危険度を下げて安定化します。手に余る強敵・百鬼夜行は伝書で本隊へ知らせが届きます。</p>
+      <p>建設費：<strong>${q.cost} G</strong> ／ 週維持費：${q.upkeep} G〜（配置1人につき＋10 G・食料1）</p>
+      <div class="actions">${action("build-fort", `砦を建設する ・ ${q.cost} G`, "primary", `data-id="${def.id}" ${q.reason ? "disabled" : ""}`)}</div>
+      ${q.reason ? `<p class="fine">${esc(q.reason)}</p>` : ""}</section>`;
+  }
+  const statePill = fort.damaged
+    ? `<span class="territory-pill status-danger">損壊・機能停止（要修理）</span>`
+    : !fort.garrison.length
+      ? `<span class="territory-pill status-unknown">無人（安定化停止中）</span>`
+      : !fort.supplied
+        ? `<span class="territory-pill status-tense">補給不足（守備力低下）</span>`
+        : `<span class="territory-pill status-fort">稼働中（周辺を安定化）</span>`;
+  const candidates = g.fortAssignCandidates(state, def.id);
+  const freeSlots = fort.maxGarrison - fort.garrison.length;
+  const garrisonList = fort.members.length
+    ? `<ul class="fort-garrison-list">${fort.members.map(p =>
+      `<li>${portrait(p,"mail-face")}<div><strong>${esc(p.name)}</strong>（${g.jobName(p.job,p.sex)}・Lv.${p.level}・HP ${g.currentHP(state,p)}/${g.outfittedStat(state,p,"hp")}）<br><small>街を離れて砦の守り手として活動中</small></div>
+      ${action("recall-fort", "配置解除", "btn", `data-territory="${def.id}" data-person="${p.id}"`)}</li>`).join("")}</ul>`
+    : `<p class="fine">現在、守り手は配置されていません。冒険者を配置すると自動撃退と周辺安定化が機能します。</p>`;
+  const assignBlock = freeSlots > 0 ? `<div class="fort-assign-block"><h4>冒険者を配置する（空き ${freeSlots} 枠）</h4>
+    <p class="fine">配置された冒険者は街を離れている扱いとなり、遠征・街の防衛には参加しません。配置の付け外しはいつでも行えます。</p>
+    <div class="scout-choices">${candidates.map(c => action("assign-fort",
+      `${esc(c.name)}（${esc(c.job)}・Lv.${c.level}・守備力${c.power}）を配置`, "btn",
+      `data-territory="${def.id}" data-person="${c.id}" ${state.raids.active || state.town.repairs.hall ? "disabled" : ""}`)).join("") || '<p class="fine">現在、町から配置できる所属冒険者はいません。</p>'}</div></div>` : "";
+  return `<section class="territory-section fort-section"><h3>${icon("shield",16)} ${esc(fort.siteName)}（${esc(fort.levelName)} Lv.${fort.level}）</h3>
+    <div class="fort-stats">${statePill}
+      <span>耐久 <b>${fort.hp} / ${fort.maxHP}</b></span>
+      <span>守備戦力 <b>${fort.power}</b></span>
+      <span>配置 <b>${fort.garrison.length} / ${fort.maxGarrison}人</b></span>
+      <span>維持費 <b>${fort.upkeep.gold} G${fort.upkeep.food ? "・食料" + fort.upkeep.food : ""} / 週</b></span>
+      <span>自動撃退 <b>${fort.repelledCount}回</b></span>
+    </div>
+    ${fort.lastEvent ? `<p class="fine">直近の状況：${esc(fort.lastEvent)}</p>` : ""}
+    <div class="actions">
+      ${fort.hp < fort.maxHP || fort.damaged ? action("repair-fort", `砦を修理 ・ ${fort.repair.cost} G`, "primary", `data-id="${def.id}" ${fort.repair.reason ? "disabled" : ""}`) : ""}
+      ${fort.upgrade.nextSpec ? action("upgrade-fort", `${fort.upgrade.nextSpec.name}へ増築 ・ ${fort.upgrade.cost} G`, "btn", `data-id="${def.id}" ${fort.upgrade.reason ? "disabled" : ""}`) : ""}
+      ${action("dismantle-fort", "砦を解体する", "text-btn", `data-id="${def.id}" ${state.raids.active ? "disabled" : ""}`)}
+    </div>
+    <h4>配置中の守り手</h4>
+    ${garrisonList}
+    ${assignBlock}
+  </section>`;
+}
+function territoryModal() {
+  const snap = g.territorySnapshot(state, selectedTerritoryId);
+  const { def, zone, fresh, displayStatus, activeSub, approaches, emergentDungeons, staticGrowth, fort } = snap;
+  const known = !!displayStatus;
+  const statusInfo = displayStatus ? g.territoryStatuses[displayStatus] : null;
+  const candidates = g.territoryScoutCandidates(state);
+  const stdQuote = g.subjugationQuote(state, def.id, "standard");
+  const genQuote = g.subjugationQuote(state, def.id, "generous");
+  const factionRows = known ? Object.entries(zone.factions).sort((a,b)=>b[1]-a[1]).map(([fid,power]) => {
+    const f = g.monsterFactions[fid];
+    return `<li><span class="faction-swatch" style="background:${f.color}"></span><div><strong>${esc(f.name)}</strong>（勢力 ${power}）<br><small>${esc(f.note)}</small></div></li>`;
+  }).join("") : "<li>未偵察のため、勢力の詳細はまだ分かっていません。偵察を派遣して調べてください。</li>";
+  const approachSection = approaches.length ? `<section class="territory-section"><h3>街へ接近中の脅威</h3>
+    ${approaches.map(app => {
+      const hyakki = app.kind === "hyakki";
+      const left = Math.max(0, app.totalSteps - app.step);
+      const buttons = teams().map((team, i) => {
+        const num = i + 1, issue = g.interceptApproachStatus(state, app.id, num);
+        return action("intercept-approach", `${teamName(team)}で迎撃`, hyakki ? "primary" : "btn", `data-id="${app.id}" data-party="${num}" ${issue ? `disabled title="${esc(issue)}"` : ""}`);
+      }).join("");
+      return `<div class="approach-card ${hyakki ? "is-hyakki" : "is-horde"}">
+        <p><span class="territory-pill ${hyakki ? "status-hyakki" : "status-danger"}">${hyakki ? "百鬼夜行" : "接近中"}</span> <strong>${esc(app.title)}</strong>（推定 ${app.count} 体 ・ ${left ? `到達まで約${left}週` : "まもなく到達"}）</p>
+        <div class="actions">${buttons}</div>
+      </div>`;
+    }).join("")}</section>` : "";
+  const dungeonRows = [
+    ...emergentDungeons.map(d => ({ name: d.name, floors: d.floors, stage: d.stage, emergent: true, rank: d.rank })),
+    ...(staticGrowth ? [{ name: staticGrowth.name, floors: g.dungeonInfo(state, staticGrowth.id).floors, stage: staticGrowth.stage, emergent: false, rank: g.dungeonRank(staticGrowth.id, state) }] : [])
+  ];
+  const dungeonSection = dungeonRows.length ? `<section class="territory-section"><h3>この地域の湧出・成長ダンジョン</h3>
+    <ul class="faction-list">${dungeonRows.map(d => {
+      const st = g.dungeonGrowthStages[d.stage || 0];
+      return `<li><span class="territory-pill ${d.stage >= 3 ? "status-hyakki" : d.emergent ? "status-emergent" : "status-tense"}">${d.emergent ? "新出" : "成長"}・${st.short}</span>
+        <div><strong>${esc(d.name)}</strong>（現在 ${d.floors} 層 ／ 必要階級 ${esc(g.rankLabel(state, d.rank))}以上）<br><small>${esc(st.note)}</small></div></li>`;
+    }).join("")}</ul>
+    <p class="fine">ギルドホールの出発準備から行き先に選んで踏破すると、ダンジョンの成長を鎮静化できます。</p></section>` : "";
+  const subSection = activeSub ? `
+    <div class="subjugation-active">
+      <p><strong>発令中：${esc(activeSub.title)}</strong>（報奨 ${activeSub.reward} G ／ 必要階級 ${esc(g.rankLabel(state,activeSub.rank))}以上）</p>
+      <p class="fine">${activeSub.status === "assigned" && activeSub.assignee
+        ? (activeSub.assignee.kind === "guest" ? `一般冒険者の${esc(activeSub.assignee.name)}が受注し、現地へ向かっています。週末に結果が届きます。` : `${esc(activeSub.assignee.name)}が討伐にあたっています。`)
+        : `現在募集中です（第${activeSub.expiresWeek}週まで）。所属パーティーを派遣するか、週後半に一般冒険者が受注するのを待てます。`}</p>
+      <div class="actions">${activeSub.status === "open" ? teams().map((team,i) => {
+        const num = i + 1, issue = g.subjugationPartyStatus(state, activeSub.id, num);
+        return action("subjugation-party", `${teamName(team)}を派遣`, "primary", `data-id="${activeSub.id}" data-party="${num}" ${issue ? `disabled title="${esc(issue)}"` : ""}`);
+      }).join("") + action("cancel-subjugation","依頼を取り下げる（返金）","btn",`data-id="${activeSub.id}"`) : ""}</div>
+    </div>` : `
+    <p class="fine">危険・緊張状態、または接近中の脅威が確認された生息域へ、ギルドから早期討伐依頼を出せます。所属パーティーだけでなく、条件を満たす一般冒険者も受注して向かいます。</p>
+    <p>対象勢力：<strong>${esc(stdQuote.faction.name)}</strong> ／ 必要階級：${esc(g.rankLabel(state,stdQuote.rank))}以上 ／ 危険度：${stdQuote.risk}</p>
+    <div class="actions">
+      ${action("issue-subjugation", `早期討伐依頼を出す ・ ${stdQuote.reward} G`, "primary", `data-id="${def.id}" data-tier="standard" ${stdQuote.reason ? "disabled" : ""}`)}
+      ${action("issue-subjugation", `厚遇で早期討伐を出す ・ ${genQuote.reward} G`, "btn", `data-id="${def.id}" data-tier="generous" ${genQuote.reason ? "disabled" : ""}`)}
+    </div>
+    ${stdQuote.reason ? `<p class="fine">${esc(stdQuote.reason)}</p>` : ""}`;
+  return modalHead("compass", `${def.name}（${def.direction}）`) + `
+    <div class="territory-modal-head">
+      <span class="territory-pill status-${displayStatus || "unknown"}">${statusInfo ? statusInfo.name : "未偵察"}</span>
+      <span>${g.roadNames[def.road]}方面${g.dungeonOpen(state, def.dungeon) ? " ／ 近隣ダンジョン：" + esc(g.dungeons[def.dungeon].name) : ""}</span>
+      <span>${zone.observedWeek ? `第${zone.observedWeek}週に確認${fresh ? "" : "（情報が古くなっています）"}` : "まだ偵察されていません"}</span>
+    </div>
+    <p>${known ? esc(zone.situation) : "まだ偵察の報告がありません。狩人や盗賊など偵察に長けた冒険者を送ると、勢力の状態や危険の兆しを早めに掴めます。"}</p>
+    ${known ? `<div class="tension-meter"><span>緊張度 ${zone.tension} / 100</span><div class="tension-bar"><i class="status-${displayStatus}" style="width:${zone.tension}%"></i></div></div>` : ""}
+    ${zone.lastEvent && known ? `<p class="fine">直近の動き：${esc(zone.lastEvent)}</p>` : ""}
+    ${approachSection}
+    ${fortSectionHtml(def, fort)}
+    ${dungeonSection}
+    <section class="territory-section"><h3>生息するモンスター勢力</h3><ul class="faction-list">${factionRows}</ul></section>
+    <section class="territory-section"><h3>早期討伐依頼</h3>${subSection}</section>
+    <section class="territory-section"><h3>この生息域を偵察する</h3>
+      <p class="fine">狩人・盗賊・感知職など偵察に長けた冒険者は、周辺1〜2域も合わせて調査できます（個人 20 G ／ 隊 30 G）。</p>
+      <div class="scout-choices">
+        ${candidates.solo.slice(0, 6).map(c => action("dispatch-scout", `${esc(c.name)}（${esc(c.job)}・${c.label}）・${c.cost}G`, "btn",
+          `data-territory="${def.id}" data-person="${c.id}" ${g.guildGold(state) < c.cost || state.raids.active || state.town.repairs.hall ? "disabled" : ""}`)).join("") || '<p class="fine">現在偵察に向かえる所属冒険者はいません。</p>'}
+        ${candidates.group.map(c => action("dispatch-scout", `${esc(c.name)}で偵察（${c.label}）・${c.cost}G`, "btn",
+          `data-territory="${def.id}" data-party="${c.partyNumber}" ${g.guildGold(state) < c.cost || state.raids.active || state.town.repairs.hall ? "disabled" : ""}`)).join("")}
+      </div>
+    </section>`;
+}
+function scoutPatrolModal() {
+  const candidates = g.territoryScoutCandidates(state);
+  return modalHead("compass","周辺の広域偵察を派遣") + `
+    <p>未調査または緊張が高まっていそうな生息域を優先して偵察し、結果を伝書で報告します。偵察に長けた冒険者（狩人・盗賊・感知職）ほど広い範囲を一度に調べられます。</p>
+    <section class="territory-section"><h3>個人で偵察（20 G）</h3>
+      <div class="scout-choices">${candidates.solo.map(c => action("dispatch-scout",
+        `${esc(c.name)}（${esc(c.job)}・${c.label}）・${c.cost}G`, c.specialist ? "primary" : "btn",
+        `data-person="${c.id}" ${g.guildGold(state) < c.cost || state.raids.active || state.town.repairs.hall ? "disabled" : ""}`)).join("") || '<p class="fine">現在、町で偵察に向かえる所属冒険者はいません。</p>'}</div></section>
+    <section class="territory-section"><h3>パーティーで偵察（30 G）</h3>
+      <div class="scout-choices">${candidates.group.map(c => action("dispatch-scout",
+        `${esc(c.name)}（${c.members.map(esc).join("・")}・${c.label}）・${c.cost}G`, "btn",
+        `data-party="${c.partyNumber}" ${g.guildGold(state) < c.cost || state.raids.active || state.town.repairs.hall ? "disabled" : ""}`)).join("") || '<p class="fine">現在、待機中で偵察に向かえるパーティーはありません。</p>'}</div></section>`;
+}
 function townView(people,taxes) {
   const totals = g.townTotals(state.town);
   const omen = state.town.landmark === "observatory" ? `<p class="raid-bulletin"><b>今週の星読み ・ ${g.luckyWeek(state.week) ? "吉" : "凶"}</b>　${g.luckyWeek(state.week) ? "深層の罠は静かです。宝箱では星図の導きで鉱石をもう1個拾えます。" : "深層の罠が活発です。星図を携えた隊は罠を感知できます。"}</p>` : "";
-  return (page === "town" && handbook.goalsOpen && state.week <= 4 ? starterGoals() : "") + (page === "town" ? huntBulletin() : "") + raidBulletin() + (page === "town" ? discoveryLetters(true) : "") + specialVisitLetters(true) + omen + `<figure class="village-map">${townViewControls()}${panorama("town","円形広場にギルドホールが面する木もれびの里。空きのある区画を選ぶと建築できます。")}
-    <figcaption>${icon("map",17)} 空きのある区画を選んで建築 <span>拡大中はドラッグで移動できます。外周の街道と防衛区画は立体地形で確認できます。</span></figcaption></figure>
+  return (page === "town" && handbook.goalsOpen && state.week <= 4 ? starterGoals() : "") + (page === "town" ? huntBulletin() : "") + raidBulletin() + (page === "town" ? monsterEventBulletin() + territoryLetters(true) + discoveryLetters(true) : "") + specialVisitLetters(true) + omen + `<figure class="village-map">${townViewControls()}${panorama("town","円形広場にギルドホールが面する木もれびの里と、森・山・洞窟へ続く周辺の世界。町の空き区画を選ぶと建築できます。")}
+    <figcaption>${icon("map",17)} 空きのある区画を選んで建築 <span>ドラッグやズームで外の世界の生息域・勢力図まで見渡せます。${showTerritories ? "（緑：共存 ／ 黄：緊張 ／ 赤：危険 ／ 灰：未偵察）" : ""}</span></figcaption></figure>
+    ${territoryOverviewPanel()}
     ${partyBoard(false)}<dl class="town-ledger">
       <div><dt>${icon("home",16)} 通常区画の建築数</dt><dd>${g.territoryPlots.filter(plot=>state.town.plots[plot.id]).length}<small> / ${g.territoryPlots.length} 区画</small></dd></div>
       <div><dt>${icon("flag",16)} 防衛専用地</dt><dd>${g.defenseSpots.filter(p=>state.town.plots[p.id]).length}<small> / ${g.defenseSpots.length} か所</small></dd></div>
@@ -1226,7 +1688,10 @@ function render() {
   const walkers = people.concat(g.visitorList(state).filter(p=>!p.mission).map(p=>({id:p.id,sprite:g.characterArt(p).stack,name:g.familiarName(p),voice:p})),touristWalkers(taxes.visitors));
   const repairs = Object.entries(state.town.repairs).map(([id,job])=>[id,job.remaining>0]);
   const built = GuildVoxelMaps.townAppearances(state.town);
-  const layout = JSON.stringify([built,state.town.landmark,repairs,walkers.map(p=>[p.id,p.sprite,p.name,p.scale])]);
+  const fortList = fortOverlayData();
+  const fortDigest = fortList.map(f => [f.id, f.level, f.damaged, f.supplied, f.garrisonCount]);
+  const territoryDigest = showTerritories ? territoryOverlayData().map(t => [t.id, t.status, t.dominant, t.activeSub, t.fresh, t.emergentCount, t.growthStage, t.approach?.id, t.approach?.step]) : false;
+  const layout = JSON.stringify([built,state.town.landmark,repairs,walkers.map(p=>[p.id,p.sprite,p.name,p.scale]),territoryDigest,fortDigest]);
   const previous = townScene;
   const scroll = previous?.viewport.clientWidth ? [previous.viewport.scrollLeft, previous.viewport.scrollTop] : previous?.scroll;
   const featsOpen = $("#guild-feats")?.open;
@@ -1264,13 +1729,16 @@ function render() {
     } else {
       previous?.stop();
       townScene = {layout,emblem,viewport,stop:GuildScenery.mount(canvas,
-        {people:walkers,chatterRate:sceneChatterRate,camera:townCamera,zoom:townZoom,zoomChanged:updateTownZoom,selectPerson:selectTownPerson,turn:delta=>changeTownView(true,delta),url:assetUrl,time:worldSeconds,raidScene:townRaidScene,built,landmark:state.town.landmark,emblem,selectPlot,activePlot,ranges:plot=>plot.sites?.filter(site=>state.town.defenses[site]).map(site=>({center:g.defenseCenter(site,state.town.plots),range:g.defenseStats(state,site).range})) || [],openHall:()=>navigate("hall")})};
+        {people:walkers,chatterRate:sceneChatterRate,camera:townCamera,expanded:true,zoom:townZoom,zoomChanged:updateTownZoom,selectPerson:selectTownPerson,turn:delta=>changeTownView(true,delta),url:assetUrl,time:worldSeconds,raidScene:townRaidScene,built,landmark:state.town.landmark,emblem,selectPlot,activePlot,ranges:plot=>plot.sites?.filter(site=>state.town.defenses[site]).map(site=>({center:g.defenseCenter(site,state.town.plots),range:g.defenseStats(state,site).range})) || [],territories:()=>showTerritories ? territoryOverlayData() : null,forts:fortMapData(),fortOverlay:()=>fortOverlayData(),openHall:()=>navigate("hall")})};
     }
     townScene.scroll = scroll;
     if (townScene.viewport.clientWidth) {
       if (scroll) townScene.viewport.scrollTo(...scroll);
-      else if (previous) {
-        townScene.viewport.scrollLeft = (townScene.viewport.scrollWidth - townScene.viewport.clientWidth) / 2;
+      else {
+        townScene.viewport.scrollTo(
+          (townScene.viewport.scrollWidth - townScene.viewport.clientWidth) / 2,
+          (townScene.viewport.scrollHeight - townScene.viewport.clientHeight) / 2
+        );
       }
     }
     if (page==="hall" && selected().phase==="explore") {
@@ -1455,7 +1923,7 @@ function sceneLocation(t) {
 function explore() {
   const t = selected().trip, c = t.pending;
   const comm = c ? action("nav",teamName(selected())+(c.type === "crisis" ? "から緊急通信" : "の伝書を読む"),"btn",'data-id="mail"') : "";
-  return sceneHead("compass",demo ? "探索の見守り窓 ・ デモ" : "探索の見守り窓",teamBadge(selected())+" ・ "+g.dungeons[t.dungeon || "moss"].name,cap("第 "+g.tripRooms(t)[t.node].sheet+" 階"))+
+  return sceneHead("compass",demo ? "探索の見守り窓 ・ デモ" : "探索の見守り窓",teamBadge(selected())+" ・ "+(t.dungeonSpec?.name || g.getDungeon(state, t.dungeon || "moss")?.name || t.dungeon),cap("第 "+g.tripRooms(t)[t.node].sheet+" 階"))+
     `<figure class="scene-frame">${panorama("dungeon","苔むす洞窟の小道を、遠征メンバーが隊列を組んで進む。")}
     <figcaption class="scene-caption"><h2>${icon(c?"mail":"flag",19)}<span id="scene-location">${sceneLocation(t)}</span></h2>
     <div class="actions">${action("pause",t.paused?"隊を再開":"隊を一時停止","btn",c?"disabled":"")}${action("speed","速度 ×"+stepSpeed(),"btn",c?"disabled":"")}</div></figcaption><div id="combat-readout" role="status">${combatReadout(t)}</div></figure>
@@ -1692,6 +2160,7 @@ function showModal(type) {
   }
   modal=type; $("#dialog").setAttribute("aria-labelledby","dialog-title");
   $("#event-notice").hidden = true;
+  if ($("#char-event-notice")) $("#char-event-notice").hidden = true;
   if (type==="prepare") {
     const team = selected().pendingFormation || selected(), party = [...team.party];
     draft = {party,dungeon:team.dungeon,leader:party.includes(team.leader) ? team.leader : party[0],policy:team.policy,meds:team.meds};
@@ -1723,6 +2192,8 @@ function drawModal() {
       <div class="actions">${buttons}${state.raids.active ? action("raid-recall","防衛のため緊急帰還","btn",`data-id="${g.partyNumber(state,team)}"`) : ""}${worldPauseButton()}${waitUntilNextWeek()}</div>`;
   }
   if(modal==="plot") body.innerHTML=plotPanel(selectedPlot);
+  if(modal==="territory") body.innerHTML=territoryModal();
+  if(modal==="scout-patrol") body.innerHTML=scoutPatrolModal();
   if(modal==="prepare") body.innerHTML=prepForm();
   if (["quest-rules","guild-quest-rules"].includes(modal)) body.innerHTML=questRulesForm(modal === "guild-quest-rules");
   if(modal==="create") {
@@ -1734,6 +2205,7 @@ function drawModal() {
     updateEditPreview();
   }
   if(modal==="guest") body.innerHTML=guestDetail();
+  if(modal==="char-event") body.innerHTML=charEventModal();
   if (modal === "notice-record") {
     const p = who(recordNotice.personId) || state.registry.find(p => p.id === recordNotice.personId);
     body.innerHTML = modalHead("book",esc(p.name)+"の記録") + `<p>第${recordNotice.week}週　${esc(recordNotice.message)}</p>
@@ -1751,10 +2223,11 @@ function drawModal() {
   refreshTutorial();
 }
 function dungeonScouting(dungeon,policy) {
+  const info = g.dungeonInfo(state, dungeon) || g.dungeons.moss;
   const sites = new Map();
-  for (const [id,room] of Object.entries(g.dungeons[dungeon].rooms)) {
+  for (const [id,room] of Object.entries(info.rooms)) {
     if (room.event !== "fight") continue;
-    for (const kind of new Set(g.encounterKinds(dungeon,id,policy))) {
+    for (const kind of new Set(g.encounterKinds(dungeon,id,policy,state))) {
       if (!sites.has(kind)) sites.set(kind,[]);
       sites.get(kind).push(dungeon === "moss" ? room.name : room.depth+"階");
     }
@@ -1763,35 +2236,41 @@ function dungeonScouting(dungeon,policy) {
     const foe = g.foes[kind];
     return `<li><strong>${foe.boss ? "主 ・ " : ""}${foe.name}</strong>（${rooms.join("・")}）<br>${foe.note}${foe.captor ? " 全滅時は捕縛。" : ""}</li>`;
   });
-  return `<details class="rules"><summary>出現情報 ・ ${g.dungeons[dungeon].name}</summary><ul>${rows.join("")}</ul></details>`;
+  const growthLabel = info.stage > 0 ? ` ・ ${g.dungeonGrowthStages[info.stage].name}` : "";
+  return `<details class="rules"><summary>出現情報 ・ ${esc(info.name)}${growthLabel}</summary><ul>${rows.join("")}</ul></details>`;
 }
 function prepForm() {
   const team = selected(), q = g.quests[team.quest];
   draft.party = draft.party.filter(id => g.person(state,id));
   if (!draft.party.includes(draft.leader)) draft.leader = draft.party[0];
+  if (!g.dungeonOpen(state, draft.dungeon)) draft.dungeon = "moss";
+  const draftDungeon = g.dungeonInfo(state, draft.dungeon) || g.dungeons.moss;
   const quote = g.estimate(state,{...team,...draft});
   const waiting = g.waitsForReturn(state,team,draft.party);
   const reserved = draft.party.some(id => g.reservedBy(state,id,team));
   const eligible = draft.party.every(id => g.available(state,who(id)) && g.currentHP(state,who(id)) > 0);
   const hunting = state.endgame.hunt?.teams.includes(g.partyNumber(state,team));
-  const canDepart = !hunting && team.phase === "prep" && team.leaveWeek !== state.week && !waiting && !reserved && !team.pendingFormation && eligible && !state.town.repairs.hall && g.partyQualifies(state,draft.party,q.rank) && g.partyQualifies(state,draft.party,g.dungeonRank(draft.dungeon));
-  const destinations = Object.entries(g.dungeons).filter(([id])=>g.dungeonOpen(state,id)).map(([id,d])=>{
-    const rank = g.dungeonRank(id);
-    return `<option value="${id}" ${id===draft.dungeon?"selected":""} ${g.partyQualifies(state,draft.party,rank)?"":"disabled"}>${d.name}（${esc(g.rankLabel(state,rank))}以上）</option>`;
+  const canDepart = !hunting && team.phase === "prep" && team.leaveWeek !== state.week && !waiting && !reserved && !team.pendingFormation && eligible && !state.town.repairs.hall && g.partyQualifies(state,draft.party,q.rank) && g.partyQualifies(state,draft.party,g.dungeonRank(draft.dungeon,state));
+  const destinations = g.allDungeonIds(state).filter(id=>g.dungeonOpen(state,id)).map(id=>{
+    const d = g.dungeonInfo(state, id);
+    const rank = g.dungeonRank(id, state);
+    const tags = [d.emergent ? "新出" : "", d.stage > 0 ? g.dungeonGrowthStages[d.stage].short + "・" + d.floors + "層" : ""].filter(Boolean).join("／");
+    return `<option value="${id}" ${id===draft.dungeon?"selected":""} ${g.partyQualifies(state,draft.party,rank)?"":"disabled"}>${esc(d.name)}${tags ? "【" + tags + "】" : ""}（${esc(g.rankLabel(state,rank))}以上）</option>`;
   }).join("");
   return modalHead("pack",teamName(team)+(team.phase === "prep" ? "の出発準備" : "の次回編成"))+`<div class="prep-order">${asset(q.item)}<div><small>受注する依頼 ・ 受注した週限り</small><h3>${q.name}</h3><span>${g.items[q.item].name} ×${q.count} ／ 報酬 ${q.reward}G ／ 危険度 ${q.risk}</span></div></div>
     <div class="form-title"><b>遠征メンバー</b><small>${draft.party.length} / 3 人</small></div>
     ${team.pendingFormation ? `<p>${tag("予約済み","gold")} ${team.pendingFormation.party.map(id=>esc(who(id).name)).join("・")}　${action("cancel-formation","予約を取り消す","text-btn")}</p>` : ""}
     <p aria-live="polite">${reserved ? "他隊で予約済みの冒険者を外すと保存できます。" : waiting ? "帰還後に反映 ・ 関係する隊がすべて戻ると切り替わります。" : "今すぐ反映 ・ 保存すると在町の編成が切り替わります。"}</p>
-    <div class="pick-list">${state.roster.map(p=>`<label class="pick ${draft.party.includes(p.id)?"picked":""}"><input type="checkbox" data-pick="${p.id}" ${draft.party.includes(p.id)?"checked":""} ${g.reservedBy(state,p.id,team) && !draft.party.includes(p.id)?"disabled":""}>${portrait(p)}<span><b>${esc(p.name)}</b><small>${g.jobName(p.job,p.sex)} ・ ${g.traits[p.trait]} ・ ${esc(g.rankName(state,p))}</small><small data-member-status="${p.id}">${assignmentHint(p)}</small></span></label>`).join("")}</div>
+    <div class="pick-list">${state.roster.map(p=>`<label class="pick ${draft.party.includes(p.id)?"picked":""}"><input type="checkbox" data-pick="${p.id}" ${draft.party.includes(p.id)?"checked":""} ${(g.isGarrisoned(state,p.id) || (g.reservedBy(state,p.id,team) && !draft.party.includes(p.id)))?"disabled":""}>${portrait(p)}<span><b>${esc(p.name)}</b><small>${g.jobName(p.job,p.sex)} ・ ${g.traits[p.trait]} ・ ${esc(g.rankName(state,p))}</small><small data-member-status="${p.id}">${assignmentHint(p)}</small></span></label>`).join("")}</div>
     <label>行き先<select id="dungeon">${destinations}</select></label><small>依頼の必要階級：${esc(g.rankLabel(state,q.rank))}以上。隊員全員が条件を満たすと出発できます。</small>
     ${hunting ? '<p class="warning">合同討伐の参加隊です。通常の遠征に出るにはホールで参加を取り消してください。</p>' : ""}
-    ${g.dungeons[draft.dungeon].material ? `<p class="warning">最深部のボス報酬　${g.rareMaterials[g.dungeons[draft.dungeon].material]}。罠を感知する仲間を連れていくと安全です。</p>` : ""}
+    ${draftDungeon.stage > 0 ? `<p class="warning">ダンジョン成長：${esc(g.dungeonGrowthStages[draftDungeon.stage].name)}（現在 ${draftDungeon.floors} 層）。${esc(g.dungeonGrowthStages[draftDungeon.stage].note)} 踏破すると成長を鎮静化できます。</p>` : ""}
+    ${draftDungeon.material ? `<p class="warning">最深部のボス報酬　${g.rareMaterials[draftDungeon.material]}。罠を感知する仲間を連れていくと安全です。</p>` : ""}
     ${dungeonScouting(draft.dungeon,draft.policy)}
     ${state.town.landmark === "academy" ? `<p><b>学院の古地図</b>　最初の分岐の先は${g.surveyDungeon(state,draft.dungeon).join(" ／ ")}。</p>` : ""}
     <div class="form-pair"><label>リーダー<select id="leader">${draft.party.map(id=>`<option value="${id}" ${draft.leader===id?"selected":""}>${esc(who(id).name)}</option>`).join("")}</select></label><label>探索方針<select id="policy">${Object.entries(g.policies).map(([id,name])=>`<option value="${id}" ${draft.policy===id?"selected":""}>${name}</option>`).join("")}</select></label></div>
     <p class="fine">自動受注はギルドホールの「自動受注の条件」で設定できます。</p>
-    <p class="fine">${draft.dungeon !== "moss" ? g.dungeons[draft.dungeon].pattern+" ・ 最深部は第"+g.dungeons[draft.dungeon].floors+"層。" : draft.policy==="safe"?"安全第一は採集路へ。薬草が主な収穫で、鉱石は1個です。":"素材優先では両路が候補。大胆は近道へ進み、他の性格は判断を仰ぎます。"}</p>
+    <p class="fine">${draft.dungeon !== "moss" ? esc(draftDungeon.pattern)+" ・ 最深部は第"+draftDungeon.floors+"層。" : draft.policy==="safe"?"安全第一は採集路へ。薬草が主な収穫で、鉱石は1個です。":"素材優先では両路が候補。大胆は近道へ進み、他の性格は判断を仰ぎます。"}</p>
     <label class="med-row">${asset("potion")}<span><b>回復薬</b><small>隊 ${selected().bag.supplies.medicine} 本・ギルド ${state.supplies.medicine} 本 ・ 不足分は1本30G</small></span><select id="meds">${[0,1,2,3].map(n=>`<option value="${n}" ${draft.meds===n?"selected":""}>${n} 本</option>`).join("")}</select></label>
     <p class="fine">保存食 ${quote.rations} 食・調合済み回復薬 ${quote.packedMeds} 本を携行。隊の持ち物を優先し、不足分はギルドから補給します。</p>
     <details class="rules"><summary>装備・戦闘の詳細</summary><p>${state.weapon?"木洩れ日の刃："+esc(who(state.wielder)?.name || "未装備")+`（攻撃×${g.bladeMultiplier(state.weaponQuality)}）。工房で付替えできます。`:"武器の基本倍率は1.0。余剰鉱石1個で研究完了、次の準備から80Gで木洩れ日の刃を購入できます。"}</p>${combatNotes()}</details>
@@ -1887,7 +2366,7 @@ async function readFace(input) {
   } catch(error){input.value="";toast(error.message || "画像を読み込めませんでした。");}
   finally { if(ticket===imageTicket){imageBusy=false;updatePreview();} }
 }
-function closeModal() { characterReturn = null; $("#dialog").close(); modal=""; refreshNotice(); refreshTutorial(); }
+function closeModal() { characterReturn = null; activeCharEventId = null; resolvedCharEvent = null; $("#dialog").close(); modal=""; refreshNotice(); refreshTutorial(); }
 let drawerHistory = [];
 function currentView() {
   return {page, party:state.selectedParty, shop:page === "shops" ? activeShop : null,
@@ -1957,7 +2436,124 @@ document.addEventListener("click",event=>{
         return;
       case "notice-open": acknowledgeNotice(true); return;
       case "notice-dismiss": acknowledgeNotice(false); return;
+      case "char-event-open":
+        activeCharEventId = id || g.activeCharacterEvent(state)?.id || null;
+        resolvedCharEvent = null;
+        showModal("char-event");
+        return;
+      case "unique-visit-talk": {
+        const ev = g.startUniqueVisitEvent(state, id);
+        activeCharEventId = ev.id;
+        resolvedCharEvent = null;
+        save();
+        showModal("char-event");
+        return;
+      }
+      case "char-event-choose": {
+        const choice = button.dataset.choice || "ack";
+        resolvedCharEvent = g.resolveCharacterEvent(state, id, choice === "ack" ? null : choice);
+        activeCharEventId = null;
+        save();
+        render();
+        drawModal();
+        toast(resolvedCharEvent.effectsText?.length ? resolvedCharEvent.effectsText[0] : "出来事を見届けました。");
+        return;
+      }
+      case "char-event-skip": {
+        g.skipCharacterEvent(state, id);
+        activeCharEventId = null;
+        resolvedCharEvent = null;
+        if (modal === "char-event") closeModal();
+        save();
+        render();
+        toast("出来事をスキップしました（履歴から読み返せます）。");
+        return;
+      }
+      case "char-event-review": {
+        const found = state.characterEvents?.history?.find(h => h.id === id);
+        if (!found) return;
+        resolvedCharEvent = found;
+        activeCharEventId = null;
+        showModal("char-event");
+        return;
+      }
       case "town-mode": changeTownView(id==="stack"); return;
+      case "toggle-territories": showTerritories = !showTerritories; render(); return;
+      case "territory": selectedTerritoryId = id; showModal("territory"); return;
+      case "scout-patrol": showModal("scout-patrol"); return;
+      case "dispatch-scout": {
+        const res = g.dispatchScout(state, {
+          personId: button.dataset.person || null,
+          partyNumber: button.dataset.party ? Number(button.dataset.party) : null,
+          territoryId: button.dataset.territory || null
+        });
+        if (modal === "scout-patrol") closeModal();
+        else if (modal === "territory") drawModal();
+        toast(res.report.title + "：伝書に届きました。");
+        break;
+      }
+      case "issue-subjugation": {
+        const sub = g.issueSubjugationQuest(state, id, button.dataset.tier || "standard");
+        if (modal === "territory") drawModal();
+        toast("「" + sub.title + "」を発令しました。");
+        break;
+      }
+      case "cancel-subjugation": {
+        g.cancelSubjugationQuest(state, id);
+        if (modal === "territory") drawModal();
+        toast("早期討伐依頼を取り下げました。");
+        break;
+      }
+      case "subjugation-party": {
+        const sub = g.dispatchSubjugationParty(state, id, Number(button.dataset.party));
+        if (modal === "territory") drawModal();
+        toast(sub.result.success ? "早期討伐に成功しました！" : "早期討伐隊が撤退しました。");
+        break;
+      }
+      case "intercept-approach": {
+        const res = g.interceptApproach(state, id, Number(button.dataset.party));
+        if (modal === "territory") drawModal();
+        toast(res.summary);
+        break;
+      }
+      case "build-fort": {
+        g.buildFort(state, id);
+        if (modal === "territory") drawModal();
+        toast(g.fortSites[id].name + "を建設しました。");
+        break;
+      }
+      case "upgrade-fort": {
+        const f = g.upgradeFort(state, id);
+        if (modal === "territory") drawModal();
+        toast(g.fortSites[id].name + "をLv." + f.level + "へ増築しました。");
+        break;
+      }
+      case "repair-fort": {
+        g.repairFort(state, id);
+        if (modal === "territory") drawModal();
+        toast(g.fortSites[id].name + "を修理しました。");
+        break;
+      }
+      case "dismantle-fort": {
+        const res = g.dismantleFort(state, id);
+        if (modal === "territory") drawModal();
+        toast("砦を解体し、" + res.refund + "Gを回収しました。");
+        break;
+      }
+      case "assign-fort": {
+        const tid = button.dataset.territory, pid = button.dataset.person;
+        g.assignToFort(state, tid, pid);
+        if (modal === "territory") drawModal();
+        toast((who(pid)?.name || "冒険者") + "を" + g.fortSites[tid].name + "へ配置しました。");
+        break;
+      }
+      case "recall-fort": {
+        const tid = button.dataset.territory, pid = button.dataset.person;
+        g.recallFromFort(state, tid, pid);
+        if (modal === "territory" || modal === "character") drawModal();
+        toast((who(pid)?.name || "冒険者") + "を街へ呼び戻しました。");
+        break;
+      }
       case "town-zoom": townScene.stop.setZoom(townZoom + Number(id)*.25); return;
       case "town-turn": changeTownView(true,Number(id)); return;
       case "nav":
@@ -2182,6 +2778,12 @@ document.addEventListener("change",event=>{
     save();
     return;
   }
+  if (el.id === "char-event-rate" && Object.hasOwn(g.characterEventRates, el.value)) {
+    g.setCharacterEventRate(state, el.value);
+    save();
+    render();
+    return;
+  }
   if (el.id === "year-length") {
     g.setYearLength(state,Number(el.value));
     save(); topbar();
@@ -2381,7 +2983,7 @@ function tickWorld() {
     if (modal === "work" && g.weekStarted(state)) closeModal();
     surfaceEmergency(); render(); scheduleStep();
     if (modal === "guest" && !g.visitorList(state).some(p=>p.id===guestId)) closeModal();
-    if (["guest","prepare","plot","resident-family"].includes(modal)) drawModal();
+    if (["guest","prepare","plot","resident-family","territory","scout-patrol"].includes(modal)) drawModal();
     if (["character","gambits","retirement"].includes(modal) && !g.person(state,characterId)) closeModal();
     if (modal === "character") refreshCharacter();
   } else {

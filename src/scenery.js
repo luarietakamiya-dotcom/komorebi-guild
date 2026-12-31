@@ -6,19 +6,22 @@ const GuildScenery = (() => {
   // The map's across/depth axes are equally scaled before projection.
   const heading = (across, depth) => Math.atan2(across, depth);
 
-  function actor(id, sprite, url, across, depth, size, angle, pose, view, camera) {
+  function actor(id, sprite, url, across, depth, size, angle, pose, view, camera, offset) {
     let [x,y] = GuildVoxel.projectGround(across, depth, 0, view);
     if (camera) {
       depth = camera.depth(x,y);
       [x,y] = camera.project(x,y);
       angle += camera.angle;
       size *= camera.scale;
+    } else if (offset) {
+      x += offset[0];
+      y += offset[1];
     }
     return { id, x, y, size, headY:y - 34*size*(pose.squat || 1) - (pose.bob || 0),
       depth, paint: ctx => GuildStacks.draw(ctx,sprite,url,x,y,size,angle,pose) };
   }
 
-  function town(people, url, time, reduced, routes, camera) {
+  function town(people, url, time, reduced, routes, camera, offset) {
     return people.map(({ id, sprite, route, scale = 1 }, i) => {
       const {points, distances, seconds} = routes[route || id] || routes[sprite] || routes.custom;
       const cycle = (time / seconds + i * .32) % 2;
@@ -38,17 +41,17 @@ const GuildScenery = (() => {
       const view = GuildVoxel.views.town;
       const size = scale * (camera ? .84 : .22 + GuildVoxel.projectGround(0,depth,0,view)[1]/1500);
       return actor(id, sprite, url, mix(from[0], to[0], along), depth, size, angle,
-        { bob: Math.abs(stride)*size, tilt: stride*.048 }, view,camera);
+        { bob: Math.abs(stride)*size, tilt: stride*.048 }, view, camera, offset);
     });
   }
 
-  function townBattle(url,r,defenders,fraction,reduced,camera,built = {}) {
+  function townBattle(url,r,defenders,fraction,reduced,camera,built = {},offset) {
     const road = Guild.raidRoute(r), view = GuildVoxel.views.town;
     const actors = [], posts = new Map(), targets = new Map();
-    const project = (x,y) => camera ? camera.project(x,y) : [x,y];
+    const project = (x,y) => camera ? camera.project(x,y) : (offset ? [x+offset[0],y+offset[1]] : [x,y]);
     const fighter = (sprite,x,y,size,angle,pose) => {
       const [u,v] = GuildVoxel.unprojectGround(x,y,view);
-      actors.push(actor(undefined,sprite,url,u,v,size,angle,pose,view,camera));
+      actors.push(actor(undefined,sprite,url,u,v,size,angle,pose,view,camera,offset));
     };
     for (const [i,p] of defenders.entries()) {
       const [px,py] = road[r.routeVersion===2 ? Guild.guardPost(r,p,i).step : Guild.raidPost(road,i)];
@@ -252,9 +255,9 @@ const GuildScenery = (() => {
     return {id:speaker.id,scene:"town"};
   }
 
-  function sceneConversation(canvas, viewport, people, trip, rateFor) {
+  function sceneConversation(canvas, viewport, people, trip, rateFor, sceneWidth) {
     const bubble = viewport.querySelector(".scene-bubble");
-    const kind = canvas.dataset.scene, width = GuildVoxel.views[kind].width;
+    const kind = canvas.dataset.scene, width = sceneWidth ?? GuildVoxel.views[kind].width;
     // A full UI render remounts the dungeon canvas even within the same step.
     const timing = tripConversations.get(trip) || {last:-Infinity};
     if (trip) tripConversations.set(trip,timing);
@@ -312,7 +315,8 @@ const GuildScenery = (() => {
   }
 
   const maxTownZoom = 2;
-  function townNavigation(surface, canvas, viewport, initialZoom, zoomChanged, getTurn, clearHover) {
+  const maxWorldZoom = 3;
+  function townNavigation(surface, canvas, viewport, initialZoom, zoomChanged, getTurn, clearHover, maxZoom = maxTownZoom) {
     // Capture on the original element so a stationary tap still reaches its marker.
     const pointers = new Map();
     let zoom = initialZoom, dragged = false, start, steps;
@@ -321,7 +325,7 @@ const GuildScenery = (() => {
       return {x:event.clientX-rect.left, y:event.clientY-rect.top};
     }
     function setZoom(value, from, to = from) {
-      const next = Math.max(1,Math.min(maxTownZoom,value));
+      const next = Math.max(1,Math.min(maxZoom,value));
       const ratio = next/zoom;
       from ??= {x:viewport.clientWidth/2,y:viewport.clientHeight/2};
       to ??= from;
@@ -366,7 +370,7 @@ const GuildScenery = (() => {
       }
       const turn = getTurn();
       const rotating = turn && zoom === 1 && event.pointerType !== "touch" && steps !== null;
-      const panning = zoomChanged && (zoom > 1 || canvas.clientWidth > viewport.clientWidth);
+      const panning = zoomChanged && (zoom > 1 || canvas.clientWidth > viewport.clientWidth || canvas.clientHeight > viewport.clientHeight);
       if (!rotating && !zoomChanged) return;
       if (!dragged && Math.hypot(point.x-start.x,point.y-start.y) <= 7) return;
       const origin = dragged ? last : start;
@@ -388,7 +392,7 @@ const GuildScenery = (() => {
       }
     }
     function wheel(event) {
-      if (!event.deltaY || !event.ctrlKey && (zoom === 1 && event.deltaY > 0 || zoom === maxTownZoom && event.deltaY < 0)) return;
+      if (!event.deltaY || !event.ctrlKey && (zoom === 1 && event.deltaY > 0 || zoom === maxZoom && event.deltaY < 0)) return;
       event.preventDefault();
       const units = event.deltaMode===1 ? 16 : event.deltaMode===2 ? viewport.clientHeight : 1;
       setZoom(zoom*Math.exp(-event.deltaY*units*.002),position(event));
@@ -419,19 +423,30 @@ const GuildScenery = (() => {
     }};
   }
 
-  function mount(canvas, { people, trip, url, fraction, time, raidScene, built, landmark, emblem, selectPlot, activePlot, ranges, openHall, selectPerson, camera, turn, zoom = 1, zoomChanged, chatterRate }) {
+  function mount(canvas, { people, trip, url, fraction, time, raidScene, built, landmark, emblem, selectPlot, activePlot, ranges, territories, forts, fortOverlay, openHall, selectPerson, camera, turn, zoom = 1, zoomChanged, chatterRate, expanded = false }) {
     const ctx = canvas.getContext("2d");
     if (!ctx) return () => {};
     const viewport = canvas.closest(".panorama-scroll");
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
     const kind = canvas.dataset.scene;
-    const { width, height } = GuildVoxel.views[kind];
-    let draw = GuildVoxelMaps.get(kind,built,camera,landmark);
-    let displayed;
     const isTown = kind === "town";
+    const worldMode = isTown && !!expanded;
+    const view = worldMode ? GuildVoxel.views.world : GuildVoxel.views[kind];
+    const { width, height } = view;
+    const offset = worldMode ? [view.offsetX, view.offsetY] : null;
+    const resolveCamera = next => worldMode && next ? (next.expanded ? next : GuildVoxel.worldCamera(next.step)) : next;
+    let activeCamera = resolveCamera(camera);
+    let draw = GuildVoxelMaps.get(kind,built,activeCamera,landmark,worldMode ? {expanded:true,forts} : undefined);
+    let displayed;
     const guildFlag = isTown && emblem ? guildStandard(emblem) : null;
-    const converse = chatterRate && sceneConversation(canvas,viewport,people,trip,chatterRate);
-    if (isTown) viewport.scrollLeft = (canvas.clientWidth - viewport.clientWidth) / 2;
+    const converse = chatterRate && sceneConversation(canvas,viewport,people,trip,chatterRate,width);
+    if (isTown) {
+      viewport.scrollLeft = (canvas.clientWidth - viewport.clientWidth) / 2;
+      if (worldMode && viewport.clientHeight) {
+        const visibleHeight = canvas.clientHeight || canvas.clientWidth * height / width;
+        viewport.scrollTop = Math.max(0, (visibleHeight - viewport.clientHeight) / 2);
+      }
+    }
     const gestureSurface = zoomChanged ? viewport : canvas;
     let hovered, hoverMarker, navigation, walkers = [];
     function targetUnderPointer(event) {
@@ -468,21 +483,33 @@ const GuildScenery = (() => {
     }
     function leave() { setHover(undefined); }
     function highlight(ctx) {
+      const animTime = reduced.matches ? 0 : (time ? time() : 0);
+      if (worldMode && territories) {
+        const list = territories();
+        if (list?.length) GuildVoxelMaps.drawTerritoryOverlay(ctx, list, activeCamera, animTime);
+      }
+      if (worldMode && fortOverlay) {
+        const list = fortOverlay();
+        if (list?.length) GuildVoxelMaps.drawFortOverlay(ctx, list, activeCamera, animTime);
+      }
       const plot = activePlot?.() || hovered;
       if (plot && plot.headY === undefined && plot.id !== "guild") {
-        GuildVoxelMaps.highlight(ctx,plot,camera);
         ctx.save();
-        if (camera) ctx.transform(...camera.matrix);
+        if (worldMode && !activeCamera) ctx.translate(offset[0], offset[1]);
+        GuildVoxelMaps.highlight(ctx,plot,activeCamera);
+        ctx.save();
+        if (activeCamera) ctx.transform(...activeCamera.matrix);
         for (const {center,range} of ranges?.(plot) || []) {
           ctx.beginPath(); ctx.ellipse(...center,range,range/2,0,0,Math.PI*2);
           ctx.fillStyle = "rgba(74,133,96,.16)"; ctx.fill();
           ctx.strokeStyle = "#497c5e"; ctx.lineWidth = 2; ctx.stroke();
         }
         ctx.restore();
+        ctx.restore();
       }
     }
     if (isTown && selectPlot) {
-      if (turn || zoomChanged) navigation = townNavigation(gestureSurface,canvas,viewport,zoom,zoomChanged,()=>camera && turn,leave);
+      if (turn || zoomChanged) navigation = townNavigation(gestureSurface,canvas,viewport,zoom,zoomChanged,()=>activeCamera && turn,leave,worldMode ? maxWorldZoom : maxTownZoom);
       canvas.addEventListener("click",pick);
       gestureSurface.addEventListener("pointermove",move);
       canvas.addEventListener("pointerleave",leave);
@@ -496,7 +523,9 @@ const GuildScenery = (() => {
       }
       const screenScale = Math.min(window.devicePixelRatio || 1, 2) * visibleWidth / width;
       // Bound the zoomed town bitmap on high-density displays.
-      const scale = isTown ? Math.min(screenScale,2*Math.max(1,viewport.clientWidth/width)) : screenScale;
+      const scale = isTown
+        ? Math.min(screenScale, worldMode ? Math.max(1,viewport.clientWidth/width) : 2*Math.max(1,viewport.clientWidth/width))
+        : screenScale;
       const pixels = Math.max(1,Math.round(width*scale)), rows = Math.max(1,Math.round(height*scale));
       if (canvas.width !== pixels || canvas.height !== rows) {
         canvas.width = pixels;
@@ -506,9 +535,21 @@ const GuildScenery = (() => {
       ctx.imageSmoothingEnabled = true;
       if (isTown) {
         const battle = raidScene?.();
-        const actors = battle ? townBattle(url,battle.raid,battle.defenders,battle.fraction,reduced.matches,camera,built) :
-          town(people,url,time ? time() : now/1000,reduced.matches,draw.routes,camera);
-        draw(ctx,actors,highlight,guildFlag);
+        const actors = battle ? townBattle(url,battle.raid,battle.defenders,battle.fraction,reduced.matches,activeCamera,built,offset) :
+          town(people,url,time ? time() : now/1000,reduced.matches,draw.routes,activeCamera,offset);
+        let cullRect;
+        if (worldMode && viewport.clientWidth && viewport.clientHeight) {
+          const visibleHeight = canvas.clientHeight || visibleWidth * height / width;
+          const sx = width / visibleWidth, sy = height / visibleHeight;
+          const pad = 240;
+          cullRect = [
+            (viewport.scrollLeft || 0) * sx - pad,
+            (viewport.scrollTop || 0) * sy - pad,
+            ((viewport.scrollLeft || 0) + viewport.clientWidth) * sx + pad,
+            ((viewport.scrollTop || 0) + viewport.clientHeight) * sy + pad
+          ];
+        }
+        draw(ctx,actors,highlight,guildFlag,cullRect);
         walkers = battle ? [] : actors;
         converse?.(now,walkers);
         displayed = draw;
@@ -554,11 +595,11 @@ const GuildScenery = (() => {
       cancelAnimationFrame(frame);
       leave();
       viewport.querySelector(".warning")?.remove();
-      camera = next;
-      draw = GuildVoxelMaps.get(kind,built,camera,landmark);
+      activeCamera = resolveCamera(next);
+      draw = GuildVoxelMaps.get(kind,built,activeCamera,landmark,worldMode ? {expanded:true,forts} : undefined);
       prepare(draw);
     };
     return stop;
   }
-  return { mount, maxTownZoom };
+  return { mount, maxTownZoom, maxWorldZoom };
 })();

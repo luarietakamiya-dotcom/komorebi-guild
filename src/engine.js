@@ -491,14 +491,14 @@ const Guild = (() => {
     farm:   { name: "畑", group: "畑", cost: 8, perTile: true, food:1 }
   };
   const commercialBuildings = {
-    florist:   {name:"花屋", cost:160, appearance:"shop_alchemy", townSatisfaction:1, attraction:2},
-    cafe:      {name:"喫茶店", cost:220, appearance:"tavern", townSatisfaction:2, recovery:6},
-    boutique:  {name:"洋服屋", cost:280, appearance:"shop_armor", boutiques:1},
-    souvenir:  {name:"土産物屋", cost:320, appearance:"shop", attraction:1, souvenirSpend:6},
-    guide:     {name:"観光案内所", cost:450, appearance:"school", attraction:10},
-    market:    {name:"市場", cost:550, appearance:"shop", marketStalls:1},
-    spaInn:    {name:"温泉宿", cost:780, appearance:"inn", attraction:15, recovery:8},
-    theater:   {name:"劇場", cost:960, appearance:"shop_magic", theaters:1, townSatisfaction:3}
+    florist:   {name:"花屋", cost:160, appearance:"florist", townSatisfaction:1, attraction:2},
+    cafe:      {name:"喫茶店", cost:220, appearance:"cafe", townSatisfaction:2, recovery:6},
+    boutique:  {name:"洋服屋", cost:280, appearance:"boutique", boutiques:1},
+    souvenir:  {name:"土産物屋", cost:320, appearance:"souvenir", attraction:1, souvenirSpend:6},
+    guide:     {name:"観光案内所", cost:450, appearance:"guide", attraction:10},
+    market:    {name:"市場", cost:550, appearance:"market", marketStalls:1},
+    spaInn:    {name:"温泉宿", cost:780, appearance:"spaInn", attraction:15, recovery:8},
+    theater:   {name:"劇場", cost:960, appearance:"theater", theaters:1, townSatisfaction:3}
   };
   for (const facility of Object.values(commercialBuildings)) facility.group = "商業施設";
   const buildingCatalog = {...buildings,...commercialBuildings};
@@ -1067,16 +1067,54 @@ const Guild = (() => {
   }
   dungeons.hollow.rooms.home.sheet = dungeons.hollow.floors;
   for (const d of Object.values(dungeons)) d.rooms ??= makeFloors(d);
-  function dungeonOpen(s,id) {
-    if (!Object.hasOwn(dungeons,id)) return false;
-    const previous = dungeons[id].requires;
-    return id === "moss" || Object.hasOwn(s.discoveries || {},id) ||
-      !!previous && s.history.some(r => r.dungeon === previous && r.cleared);
+  const dynamicFloorsCache = new Map();
+  function roomsForSpec(spec) {
+    if (!spec) return dungeons.moss.rooms;
+    const key = [spec.floors, spec.lanes || 3, (spec.landmarks || []).join(",")].join("|");
+    let rooms = dynamicFloorsCache.get(key);
+    if (!rooms) {
+      rooms = makeFloors(spec);
+      dynamicFloorsCache.set(key, rooms);
+      if (dynamicFloorsCache.size > 48) dynamicFloorsCache.delete(dynamicFloorsCache.keys().next().value);
+    }
+    return rooms;
   }
-  function discover(s,id,reason,trip,rumor = false) {
+  function getDungeon(s, id) {
+    if (Object.hasOwn(dungeons, id)) return dungeons[id];
+    const em = s?.monsterEvents?.dungeons?.[id];
+    if (!em) return null;
+    return { ...em, emergent: true, rooms: roomsForSpec(em) };
+  }
+  function allDungeonIds(s) {
+    return [...Object.keys(dungeons), ...Object.keys(s?.monsterEvents?.dungeons || {})];
+  }
+  function dungeonInfo(s, id) {
+    const base = getDungeon(s, id);
+    if (!base) return null;
+    const growth = s?.monsterEvents?.growth?.[id];
+    const stage = base.emergent ? (base.stage || 0) : (growth?.stage || 0);
+    const scalable = !!(base.emergent || base.lanes);
+    const floors = scalable ? (base.baseFloors ?? base.floors) + stage : base.floors;
+    const rooms = base.emergent
+      ? roomsForSpec({ ...base, floors })
+      : (scalable && stage > 0 ? roomsForSpec({ ...base, floors }) : base.rooms);
+    return { ...base, stage, floors, level: base.level + (stage >= 2 ? 1 : 0), rooms, growth: growth || null };
+  }
+  function dungeonOpen(s,id) {
+    if (Object.hasOwn(dungeons,id)) {
+      const previous = dungeons[id].requires;
+      return id === "moss" || Object.hasOwn(s.discoveries || {},id) ||
+        !!previous && s.history.some(r => r.dungeon === previous && r.cleared);
+    }
+    const em = s?.monsterEvents?.dungeons?.[id];
+    return !!em && !em.collapsed && Object.hasOwn(s.discoveries || {}, id);
+  }
+  function discover(s,id,reason,trip,rumor = false,extra = null) {
     if (dungeonOpen(s,id)) return;
-    const message = "新しい場所「"+dungeons[id].name+"」を発見！ "+reason;
-    s.discoveries[id] = {week:s.week,message,rumor};
+    const d = getDungeon(s,id);
+    if (!d) return;
+    const message = "新しい場所「"+d.name+"」を発見！ "+reason;
+    s.discoveries[id] = {week:s.week,message,rumor,...(extra || {})};
     if (trip) log(trip,message,{discovery:id});
   }
   function traceDungeon(s,t) {
@@ -1100,14 +1138,14 @@ const Guild = (() => {
       if (known.includes(id) || (d.requires && dungeonOpen(s,id))) s.discoveries[id] = null;
     }
   }
-  const tripRooms = t => dungeons[t.dungeon || "moss"].rooms;
+  const tripRooms = t => t?.dungeonSpec ? roomsForSpec(t.dungeonSpec) : dungeons[t.dungeon || "moss"].rooms;
   const nextRoom = t => {
     const routes = tripRooms(t)[t.node].next;
     return routes.length > 1 ? t.route : routes[0];
   };
-  function tripResult(dungeon, path) {
-    const rooms = dungeons[dungeon].rooms;
-    return {dungeon, path:[...path], depth:Math.max(...path.map(id => rooms[id].depth)), cleared:path.at(-1) === "home"};
+  function tripResult(dungeon, path, rooms = null) {
+    const map = rooms || dungeons[dungeon]?.rooms || dungeons.moss.rooms;
+    return {dungeon, path:[...path], depth:Math.max(...path.map(id => map[id]?.depth || 0)), cleared:path.at(-1) === "home"};
   }
   // Old saves contain the step count and the chosen arm of the original fork.
   function oldPath(steps, rocky) {
@@ -1311,7 +1349,10 @@ const Guild = (() => {
   const rankLabel = (s,n = 0) => s.ranks.names[n] ?? "第" + (n+1) + "階級（設定で段の追加が必要）";
   const qualifies = (s,p,n = 0) => !!p && Math.min(p.rank,s.ranks.names.length-1) >= n;
   const partyQualifies = (s,ids,n) => ids.length > 0 && ids.every(id => qualifies(s,person(s,id),n));
-  const dungeonRank = id => dungeons[id].rank ?? dungeons[id].level - 1;
+  const dungeonRank = (id, s = null) => {
+    const d = getDungeon(s, id) || dungeons.moss;
+    return d.rank ?? d.level - 1;
+  };
   function setRankPolicy(s, names, focus, strictness) {
     check(Array.isArray(names) && names.length && names.every(n => typeof n === "string" && n.trim()),
       "階級名を低い順に1行ずつ入力してください。");
@@ -1326,7 +1367,7 @@ const Guild = (() => {
     {name:"D", points:8, members:1, score:25, quest:"waystation"},
     {name:"C", points:20, members:2, score:40, quest:"townworks"}
   ];
-  const featValues = {clear:5, boss:6, repel:4, raidBoss:6, exam:3, deepBoss:12, starThrone:24, grandHunt:32};
+  const featValues = {clear:5, boss:6, repel:4, raidBoss:6, exam:3, deepBoss:12, starThrone:24, grandHunt:32, subjugation:4, hyakki:14, dungeonSuppress:8, fortBuilt:4, fortRepel:3};
   const seniorRank = 2;
   function recordFeat(s, kind, message, week = s.week) {
     s.guildProgress.feats.unshift({week, kind, message, points:featValues[kind]});
@@ -1357,6 +1398,7 @@ const Guild = (() => {
   function recordRaidFeats(s,r) {
     const road = roadNames[r.road];
     if (r.repelled) recordFeat(s,"repel",road+"の襲撃を撃退",r.week);
+    if (r.hyakki && r.repelled) recordFeat(s,"hyakki",road+"の百鬼夜行を撃退",r.week);
     if (r.herb) recordFeat(s,"raidBoss",road+"の"+(foes[r.bossKind]?.name || "襲撃のヌシ")+"を討伐",r.week);
   }
   function restoreGuildProgress(s) {
@@ -1526,9 +1568,13 @@ const Guild = (() => {
     let changed = false;
     for (const p of visitorList(s)) {
       if (p.mission || p.injury || s.raids?.active || s.raids?.warning?.assignments?.[p.id]) continue;
+      if (assignGuestSubjugation(s,p)) {
+        changed = true;
+        continue;
+      }
       const eligible = postedQuests(s,false).filter(id => qualifies(s,p,quests[id].rank));
       const quest = eligible[Math.floor(Math.random()*eligible.length)];
-      const dungeon = Object.keys(dungeons).filter(id => !dungeons[id].material && dungeonOpen(s,id) && qualifies(s,p,dungeonRank(id))).at(-1);
+      const dungeon = Object.keys(dungeons).filter(id => !dungeons[id].material && dungeonOpen(s,id) && qualifies(s,p,dungeonRank(id,s))).at(-1);
       p.mission = {week:s.week, quest, dungeon};
       changed = true;
     }
@@ -1539,12 +1585,18 @@ const Guild = (() => {
     s.market.returns = [];
     for (const p of visitorList(s)) {
       if (!p.mission) continue;
+      if (p.mission.subjugationId) {
+        resolveGuestSubjugation(s,p);
+        delete p.mission;
+        continue;
+      }
       const {quest,dungeon} = p.mission, q = quests[quest];
       const gold = Math.floor(q.reward/10);
       s.market.gold += gold;
       s.market[q.item]++;
       s.market.returns.push({name:p.name, quest, dungeon, gold});
-      record(p,s.week,"「"+q.name+"」を終え、"+dungeons[dungeon].name+"から帰還。",{quest,questSuccess:true});
+      const dName = getDungeon(s,dungeon)?.name || dungeon;
+      record(p,s.week,"「"+q.name+"」を終え、"+dName+"から帰還。",{quest,questSuccess:true});
       p.contacts = (p.contacts || 0)+1;
       delete p.mission;
     }
@@ -1646,7 +1698,8 @@ const Guild = (() => {
     const unique = uniqueGuests[p.id];
     const price = offerPrice(p,offer);
     const negotiation = workingInTown(s,"tanaka") ? 15 : 0;
-    const score = offers[offer].gold + Math.floor(s.metrics[1]/2) + Math.min(40,fame(s)) + 8*(p.contacts || 0) + negotiation;
+    const storyBonus = s.characterEvents?.visitBonus?.[p.id] || 0;
+    const score = offers[offer].gold + Math.floor(s.metrics[1]/2) + Math.min(40,fame(s)) + 8*(p.contacts || 0) + negotiation + storyBonus;
     const required = 65 + p.rank*18 + Math.min(12,p.level-1) + (unique ? 30 : 0);
     const refusal = score < required ? "交渉評価があと"+(required-score)+"点必要です。提示額を上げるか、町での依頼実績やギルドの信用・名声を積みましょう。" : "";
     const qualified = !unique || unique.join(s);
@@ -1654,7 +1707,7 @@ const Guild = (() => {
     if (p.mission) reason = "依頼で遠征中です。";
     else if (!qualified) reason = unique.invitation;
     else if (guildGold(s) < price) reason = "支度金があと"+(price-guildGold(s))+"G必要です。";
-    return {reason,accepts:!refusal,refusal,qualified,price,wage:weeklyWage(p,recruitmentAllowance(p)),negotiation};
+    return {reason,accepts:!refusal,refusal,qualified,price,wage:weeklyWage(p,recruitmentAllowance(p)),negotiation,storyBonus};
   }
   function scout(s,id,offer) {
     const p = visitorList(s).find(p => p.id === id);
@@ -1698,6 +1751,10 @@ const Guild = (() => {
     restoreRaids(s);
     restoreGuildRegister(s);
     restoreEndgame(s);
+    restoreTerritories(s);
+    restoreMonsterEvents(s);
+    restoreForts(s);
+    restoreCharacterEvents(s);
     return s;
   }
   const check = (condition, message) => { if (!condition) throw new Error(message); };
@@ -1793,7 +1850,7 @@ const Guild = (() => {
     changeJob(s,p,target,"転職");
   }
   const fitWeek = p => Math.max(p.readyWeek,p.recovery?.pregnancy || 0);
-  const available = (s, p) => !!p && !p.departure && fitWeek(p) <= s.week && p.leaveWeek !== s.week;
+  const available = (s, p) => !!p && !p.departure && fitWeek(p) <= s.week && p.leaveWeek !== s.week && p.scoutWeek !== s.week && !isGarrisoned(s, p.id);
   const damage = (atk, factor, def) => Math.max(1, Math.floor(atk * factor - def * 0.5));
   // The original top-level party remains party 1, including in existing saves.
   const maxParties = 5;
@@ -1949,6 +2006,10 @@ const Guild = (() => {
     restoreDiscoveries(s);
     restoreGuildProgress(s);
     restoreEndgame(s);
+    restoreTerritories(s);
+    restoreMonsterEvents(s);
+    restoreForts(s);
+    restoreCharacterEvents(s);
     discoverByGrade(s);
     expireCalls(s);
     applyReadyFormations(s);
@@ -1977,7 +2038,8 @@ const Guild = (() => {
     check(dungeonOpen(s, dungeon), "このダンジョンはまだ解放されていません。");
     check(ids.length >= 1 && ids.length <= 3 && new Set(ids).size === ids.length, "1〜3人を選んでください。");
     check(ids.every(id => person(s,id)), "所属している冒険者を選んでください。");
-    check(partyQualifies(s, ids, dungeonRank(dungeon)), "このダンジョンには全員の階級が足りている必要があります。");
+    check(!ids.some(id => isGarrisoned(s, id)), "砦に配置中の冒険者は配置を解除してから編成してください。");
+    check(partyQualifies(s, ids, dungeonRank(dungeon, s)), "このダンジョンには全員の階級が足りている必要があります。");
     check(ids.includes(leader), "出撃するリーダーを選んでください。");
     check(Object.hasOwn(policies, policy) && Number.isInteger(meds) && meds >= 0 && meds <= 3, "方針または薬の本数を確認してください。");
   }
@@ -2234,10 +2296,11 @@ const Guild = (() => {
   const deepestIn = (p, dungeon) => p.career.reduce((best, e) =>
     Math.max(best, (!dungeon || (e.dungeon || "moss") === dungeon) ? e.depth || 0 : 0), 0);
   const deepest = p => deepestIn(p);
-  function recordDepth(p, t, week = t.week) {
+  function recordDepth(p, t, week = t.week, s = null) {
     const n = tripRooms(t)[t.node];
+    const dName = t.dungeonSpec?.name || getDungeon(s, t.dungeon)?.name || t.dungeon;
     if (n.depth > deepestIn(p, t.dungeon)) record(p, week,
-      dungeons[t.dungeon].name + " 第" + n.depth + "層「" + n.name + "」に初到達。", {depth:n.depth, dungeon:t.dungeon});
+      dName + " 第" + n.depth + "層「" + n.name + "」に初到達。", {depth:n.depth, dungeon:t.dungeon});
   }
   function depart(s, team = s, plan = team, paced = false) {
     check(!s.endgame.hunt?.teams.includes(partyNumber(s,team)), "合同討伐の参加を取り消すと通常の遠征に出発できます。");
@@ -2255,6 +2318,13 @@ const Guild = (() => {
       tonic:packSupplies(s,team,"tonic",1)[0] || null, spark:packSupplies(s,team,"spark",1)[0] || null};
     const meals = packSupplies(s,team,"ration",quote.rations);
     const partyPaid = Math.min(team.wallet,cost);
+    const dInfo = dungeonInfo(s, team.dungeon);
+    const dungeonSpec = (dInfo?.emergent || (dInfo?.stage > 0 && dInfo?.lanes))
+      ? { id:team.dungeon, name:dInfo.name, floors:dInfo.floors, lanes:dInfo.lanes || 3,
+          landmarks:[...(dInfo.landmarks || [])], level:dInfo.level, stage:dInfo.stage,
+          emergent:!!dInfo.emergent, factionId:dInfo.factionId || null, territoryId:dInfo.territoryId || null }
+      : (dInfo?.stage > 0 ? { id:team.dungeon, name:dInfo.name, floors:dInfo.floors, lanes:dInfo.lanes || 0,
+          level:dInfo.level, stage:dInfo.stage, emergent:false, factionId:dInfo.factionId || null, territoryId:dInfo.territoryId || null } : null);
     team.trip = {
       tonic:!!packed.tonic, spark:!!packed.spark, packed, partyPaid, paced,
       week: s.week, deadline: s.week, quest: team.quest, quote, startGold: guildGold(s),
@@ -2263,16 +2333,17 @@ const Guild = (() => {
         const hp = Math.min(outfittedStat(s,p,"hp"),currentHP(s,p)+supplyPower("ration",meals[i]?.quality || 1));
         return {id, hp, mp:currentMP(p), state:"ok"};
       }),
-      dungeon:team.dungeon, path:["gate"], node: "gate", route: null, steps: 0, meds: team.meds, cargo: { herb: 0, ore: 0 },
+      dungeon:team.dungeon, ...(dungeonSpec ? {dungeonSpec} : {}), path:["gate"], node: "gate", route: null, steps: 0, meds: team.meds, cargo: { herb: 0, ore: 0 },
       log: [], wins: 0, calls: 0, lastCall: -10, pending: null, fight: null
     };
     delete team.questOffer;
     team.wallet -= partyPaid;
     s.gold -= cost; team.phase = "explore";
     for (const id of team.party) recordDeparture(person(s,id), team.trip);
-    log(team.trip, person(s, team.leader).name + "が「" + policies[team.policy] + "」で" + dungeons[team.dungeon].name + "へ出発。");
+    const growthNote = dInfo?.stage > 0 ? "（成長段階" + dInfo.stage + "・" + dInfo.floors + "層）" : "";
+    log(team.trip, person(s, team.leader).name + "が「" + policies[team.policy] + "」で" + (dInfo?.name || team.dungeon) + growthNote + "へ出発。");
     if (tripRooms(team.trip).gate.next.length > 1) fork(s, team);
-    for (const id of team.party) recordDepth(person(s,id), team.trip);
+    for (const id of team.party) recordDepth(person(s,id), team.trip, team.trip.week, s);
   }
   function beginCall(s, team, type, target, question) {
     const t = team.trip, leader = person(s, t.leader);
@@ -2360,9 +2431,42 @@ const Guild = (() => {
     caldera:[[],["crystal","shell"],[],["kilnkeeper"]],
     eclipse:[[],[],[],["kilnkeeper","moth"],["starwyrm"]]
   };
-  function encounterKinds(dungeon,node,policy) {
-    if (dungeon === "moss") return node === "vein" && policy === "bold" ? ["boar","crystal"] : ["boar"];
-    return dungeonPacks[dungeon][dungeons[dungeon].rooms[node].depth-1];
+  function encounterKinds(dungeon,node,policy,s = null) {
+    const info = s ? dungeonInfo(s, dungeon) : null;
+    const stage = info?.stage || 0;
+    let base;
+    if (Object.hasOwn(dungeons, dungeon)) {
+      if (dungeon === "moss") {
+        base = node === "vein" && policy === "bold" ? ["boar","crystal"] : ["boar"];
+      } else {
+        const rooms = info?.rooms || dungeons[dungeon].rooms;
+        const depth = rooms[node]?.depth || 1;
+        const packs = dungeonPacks[dungeon];
+        if (depth === (info?.floors || dungeons[dungeon].floors)) base = [...packs[packs.length - 1]];
+        else base = [...packs[Math.min(depth - 1, Math.max(0, packs.length - 2))]];
+      }
+    } else if (info?.emergent) {
+      const depth = info.rooms[node]?.depth || 1;
+      const tmpl = emergentDungeonTemplates[info.templateId] || emergentDungeonTemplates.ironFissure;
+      if (depth >= info.floors) {
+        base = stage >= 2 ? ["warden", tmpl.reinforce] : ["warden"];
+      } else {
+        base = [...tmpl.packs[(depth - 1) % tmpl.packs.length]];
+      }
+    } else {
+      base = ["boar"];
+    }
+    if (stage >= 2 && base.length < 3 && !base.includes("starwyrm")) {
+      const zoneDef = Object.values(territoryDefs).find(z => z.dungeon === dungeon || z.id === info?.territoryId);
+      const extraFoe = (info?.factionId && monsterFactions[info.factionId]?.foe) ||
+        (zoneDef && s?.territories?.zones?.[zoneDef.id]?.dominant && monsterFactions[s.territories.zones[zoneDef.id].dominant]?.foe) ||
+        "orc";
+      base = [...base, extraFoe];
+      if (stage >= 3 && base.length < 3 && (info?.rooms?.[node]?.depth || 1) >= Math.max(2, (info?.floors || 3) - 1)) {
+        base.push(extraFoe === "moth" ? "crystal" : extraFoe);
+      }
+    }
+    return base;
   }
   const allySelectors = s => ({self:"自分", lowest:"残HPが最も低い味方", leader:"リーダー",
     ...Object.fromEntries(s.roster.map(p => [p.id,p.name]))});
@@ -2411,7 +2515,11 @@ const Guild = (() => {
     if (r.condition === "count") return "敵が" + r.value + "体以上";
     return conditions[r.condition];
   }
-  const newFoe = (id,kind) => ({id,kind,hp:foes[kind].hp,casting:false});
+  const newFoe = (id,kind,growthStage = 0) => {
+    const baseHP = foes[kind].hp;
+    const hp = growthStage > 0 ? Math.round(baseHP * (1 + growthStage * 0.15)) : baseHP;
+    return {id,kind,hp,...(growthStage > 0 ? {maxHP:hp,growthStage} : {}),casting:false};
+  };
   function injure(s,t,u,kind,weeks) {
     const p = person(s,u.id);
     const treatment = hasWorkingShop(s,"alchemy");
@@ -2427,8 +2535,9 @@ const Guild = (() => {
       u.state = "severe";
       if (!u.injury) injure(s,t,u,"重度の捻挫",2);
     }
-    const enemies = encounterKinds(t.dungeon,t.node,t.policy).map((kind,i) =>
-      newFoe(i === 0 ? "enemy" : kind === "crystal" ? "caster" : "flank",kind));
+    const growthStage = t.dungeonSpec?.stage ?? dungeonGrowthStage(s, t.dungeon);
+    const enemies = encounterKinds(t.dungeon,t.node,t.policy,s).map((kind,i) =>
+      newFoe(i === 0 ? "enemy" : (i === 1 && kind === "crystal") ? "caster" : (i === 1 ? "flank" : "flank-" + i),kind,growthStage));
     t.fight = {enemies, turn:0, order:[], guards:{}, haste:{}, shaken:{}, covers:{}};
     eachPair(t.unit.filter(u => u.state === "ok").map(u => u.id),(a,b) => bondTime(s,a,b,4));
     orderRound(s,t);
@@ -2592,7 +2701,9 @@ const Guild = (() => {
       if (helper && Math.random() < priority(helper)/1000) protector = helper;
     }
     const target = protector || intended;
-    const p = person(s,target.id), hit = damageAfterFeint(e,damage(stats.atk,1,outfittedStat(s,p,"def") + skillBonus(p,"def",round) + (f.guards[p.id] || 0) + (e.casting ? spellDefense(p) : 0)));
+    const p = person(s,target.id);
+    const foeAtk = e.growthStage ? Math.round(stats.atk * (1 + e.growthStage * 0.08)) : stats.atk;
+    const hit = damageAfterFeint(e,damage(foeAtk,1,outfittedStat(s,p,"def") + skillBonus(p,"def",round) + (f.guards[p.id] || 0) + (e.casting ? spellDefense(p) : 0)));
     const intercept = protector ? p.name + "が" + person(s,intended.id).name + "をかばった。" : "";
     if (protector) {
       delete f.covers[protector.id];
@@ -2647,12 +2758,13 @@ const Guild = (() => {
       return;
     }
     t.fight = null;
-    t.wins++; t.cargo.ore += 2;
+    const bonusOre = f.enemies.some(e => (e.growthStage || 0) >= 2) ? 1 : 0;
+    t.wins++; t.cargo.ore += 2 + bonusOre;
     const defeated = f.enemies.map(e => foes[e.kind].name).join("と");
     const bossWin = f.enemies.some(e => foes[e.kind].boss);
     for (const u of t.unit.filter(u => u.state === "ok")) record(person(s,u.id),s.week,tripRooms(t)[t.node].name + "で" + defeated + "を討伐。",bossWin ? {bossWin} : undefined);
-    log(t,"勝利。鉱石2個を回収。");
-    const deep = dungeons[t.dungeon];
+    log(t,"勝利。鉱石" + (2 + bonusOre) + "個を回収。");
+    const deep = getDungeon(s, t.dungeon) || dungeons.moss;
     if (deep.material && tripRooms(t)[t.node].depth === deep.floors) {
       const material = deep.material;
       s.endgame.materials[material]++;
@@ -2663,7 +2775,7 @@ const Guild = (() => {
     }
     if (f.enemies.some(e => e.kind === "warden")) {
       findRelic(s,team,"tusk",foes.warden.name);
-      recordFeat(s,"boss",dungeons[t.dungeon].name+"の"+foes.warden.name+"を討伐");
+      recordFeat(s,"boss",deep.name+"の"+foes.warden.name+"を討伐");
       checkGuildPromotion(s);
     }
   }
@@ -2698,7 +2810,7 @@ const Guild = (() => {
   const luckyWeek = week => week % 4 < 2;
   function surveyDungeon(s,id) {
     if (s.town.landmark !== "academy") return [];
-    const rooms = dungeons[id].rooms;
+    const rooms = (dungeonInfo(s, id) || dungeons.moss).rooms;
     const branch = Object.values(rooms).find(n => n.next.length > 1);
     return branch.next.slice(0,2).map(key => {
       const n = rooms[key];
@@ -2771,7 +2883,8 @@ const Guild = (() => {
       log(t,person(s,scout.id).name+"が罠を感知。全員が安全に通過。");
       return;
     }
-    const risk = .12*dungeons[t.dungeon].level + (luckyWeek(s.week) ? 0 : .15);
+    const dObj = getDungeon(s, t.dungeon) || dungeons.moss;
+    const risk = .12*(t.dungeonSpec?.level || dObj.level) + (luckyWeek(s.week) ? 0 : .15);
     let confiscated = false;
     for (const u of active) {
       if (Math.random() >= risk) continue;
@@ -2991,6 +3104,9 @@ const Guild = (() => {
     }
     if (s.wielder === p.id) s.wielder = null;
     for (const item of s.equipment) if (item.wearer === p.id) item.wearer = null;
+    for (const fort of Object.values(s.forts?.sites || {})) {
+      if (fort.garrison?.includes(p.id)) fort.garrison = fort.garrison.filter(id => id !== p.id);
+    }
     for (const member of s.roster) member.gambits = member.gambits.filter(r => r.target !== p.id && r.subject !== p.id);
     return message;
   }
@@ -3071,20 +3187,23 @@ const Guild = (() => {
     for (const receipt of receipts) log(t,receipt.message,{outfit:true});
     const walletSurplus = Math.max(0,team.wallet-partyWalletCap);
     team.wallet -= walletSurplus;
-    const result = tripResult(t.dungeon,t.path);
+    const dObj = getDungeon(s, t.dungeon) || dungeons.moss;
+    const result = tripResult(t.dungeon,t.path,tripRooms(t));
     if (result.cleared) {
       for (const [id,d] of Object.entries(dungeons)) {
         if (d.requires === t.dungeon)
-          discover(s,id,dungeons[t.dungeon].name+"を踏破した隊が、出口の道標から次の行き先を突き止めました。",t);
+          discover(s,id,dObj.name+"を踏破した隊が、出口の道標から次の行き先を突き止めました。",t);
       }
+      onDungeonCleared(s, t, team);
     }
     s.history.unshift({ ...result, partyNumber: partyNumber(s, team), week: s.week, quest: t.quest, leader: t.leader, success, delivered, surplus, xp, reason, before,
       after: [...s.metrics], wins: t.wins, severe, wounded, unit: t.unit.map(u => ({ ...u })), log: [...t.log],
       actual: { reward, tributeRate, tribute, partyReward, share, wages: a.wages, food: a.food, medicine, equipmentCost, net:net-equipmentCost,
         partyCosts:(t.partyPaid || 0)-partyRefund, walletSurplus }, quote: a,
       sold: 0, donated: 0, returnedGold: guildGold(s), returnedWallet:team.wallet });
-    if (s.history[0].cleared) recordFeat(s,"clear",dungeons[t.dungeon].name+"を踏破");
+    if (s.history[0].cleared) recordFeat(s,"clear",dObj.name+"を踏破");
     if (result.cleared && t.dungeon === "caldera") scheduleHunt(s);
+    observeTerritoryFromExpedition(s,t);
     checkGuildPromotion(s);
     applyReadyFormations(s);
   }
@@ -3117,7 +3236,7 @@ const Guild = (() => {
   function clearOrderedWeapon(s, id) {
     for (const item of s.equipment) if (item.slot === "weapon" && item.wearer === id) item.wearer = null;
   }
-  const awayMember = (s, id) => parties(s).some(team => team.phase === "explore" && team.party.includes(id));
+  const awayMember = (s, id) => parties(s).some(team => team.phase === "explore" && team.party.includes(id)) || isGarrisoned(s, id);
   function equip(s, id, team = s) {
     prep(team);
     const owner = parties(s)[s.weaponOwner-1];
@@ -3185,7 +3304,7 @@ const Guild = (() => {
         continue;
       }
       for (const dungeon of destinations) {
-        const d = dungeons[dungeon], reasons = [];
+        const d = dungeonInfo(s, dungeon) || dungeons[dungeon], reasons = [];
         const difficulty = d.level + {"低":0,"中":1,"高":2}[q.risk];
         if (difficulty - power > (rules?.maxGap ?? Infinity)) reasons.push("危険度が上限超過（推奨Lv."+difficulty+"）");
         if (d.floors > (rules?.maxDepth ?? Infinity)) reasons.push("深さが上限超過（"+d.floors+"層）");
@@ -3244,9 +3363,11 @@ const Guild = (() => {
         plans.push({team,leave:true,message:leader.name+"より「"+rest+"」"});
         continue;
       }
-      const destinations = Object.keys(dungeons).filter(id => (!dungeons[id].material || id === team.dungeon) &&
-        dungeonOpen(s,id) && partyQualifies(s,team.party,dungeonRank(id)));
-      if (priority === "depth") destinations.sort((a,b) => dungeons[b].floors-dungeons[a].floors);
+      const destinations = allDungeonIds(s).filter(id => {
+        const d = getDungeon(s, id);
+        return d && (!d.material || id === team.dungeon) && dungeonOpen(s,id) && partyQualifies(s,team.party,dungeonRank(id,s));
+      });
+      if (priority === "depth") destinations.sort((a,b) => (dungeonInfo(s,b)?.floors || 0)-(dungeonInfo(s,a)?.floors || 0));
       else destinations.sort((a,b) => Number(b === team.dungeon)-Number(a === team.dungeon));
       const ore = materialAvailable(s,"ore"), herb = materialAvailable(s,"herb");
       const shortItem = ore < herb ? "ore" : herb < ore ? "herb" : null;
@@ -3274,7 +3395,8 @@ const Guild = (() => {
       if (offer) {
         reserved.add(offer.quest);
         const q = quests[offer.quest];
-        plans.push({team,offer,message:leader.name+"より「"+dungeons[offer.dungeon].name+"の『"+q.name+"』は報酬"+q.reward+" G。"+offer.reason+"です。今週だけ引き受けてもよいですか？」"});
+        const offerName = getDungeon(s, offer.dungeon)?.name || offer.dungeon;
+        plans.push({team,offer,message:leader.name+"より「"+offerName+"の『"+q.name+"』は報酬"+q.reward+" G。"+offer.reason+"です。今週だけ引き受けてもよいですか？」"});
         continue;
       }
       reserved.add(quest);
@@ -3282,7 +3404,8 @@ const Guild = (() => {
       total -= cost;
       rations = Math.max(0,rations-foodNeeded);
       medicine = Math.max(0,medicine-medsNeeded);
-      plans.push({team,quest,dungeon,message:leader.name + "より「今週は" + dungeons[dungeon].name + "へ。『" + quests[quest].name + "』を引き受けます。」"});
+      const destName = getDungeon(s, dungeon)?.name || dungeon;
+      plans.push({team,quest,dungeon,message:leader.name + "より「今週は" + destName + "へ。『" + quests[quest].name + "』を引き受けます。」"});
     }
     return plans;
   }
@@ -3542,25 +3665,46 @@ const Guild = (() => {
     if (s.raids.active || s.raids.warning || s.week + Number(observed) < s.raids.nextWeek) return;
     raidForecast(s,observed);
   }
-  function raidForecast(s,observed) {
+  function raidForecast(s,observed,source = null) {
     const craft = Object.values(s.town.workshops).reduce((n,shop) => n + shop.level-1,0);
     const growth = s.metrics[0] + s.ranks.renown + Object.keys(s.town.plots).length*2 + craft +
       s.roster.reduce((n,p) => n + p.level,0);
-    const tier = s.raids.peak = Math.max(s.raids.peak,Math.floor(growth/8));
-    const surprise = s.raids.reports.length > 0 && Math.random() < .08;
+    const baseTier = s.raids.peak = Math.max(s.raids.peak,Math.floor(growth/8));
+    const hyakki = !!source?.hyakki;
+    const tier = baseTier + (source?.tierBonus || 0);
+    const surprise = !hyakki && !source?.approachId && s.raids.reports.length > 0 && Math.random() < .08;
     const roads = Object.keys(raidRoads);
-    const plan = {routeVersion:2, outer:true, road:roads[Math.floor(Math.random()*roads.length)], tier, surprise,
-      count:surprise ? 2+Math.floor(tier/2) : 3+tier, boss:s.raids.reports.length>0 && Math.random()<.12,
-      due:surprise ? 0 : Math.round(weekMillis*3/7)};
+    const count = source?.countOverride != null
+      ? Math.max(2, source.countOverride)
+      : (hyakki ? Math.max(6, 5 + baseTier) : (surprise ? 2+Math.floor(baseTier/2) : 3+baseTier));
+    const boss = hyakki || !!source?.forceBoss || (s.raids.reports.length>0 && Math.random()<.12);
+    const due = source?.dueOverride != null ? source.dueOverride : (surprise ? 0 : Math.round(weekMillis*3/7));
+    const plan = {routeVersion:2, outer:true, road:source?.road || roads[Math.floor(Math.random()*roads.length)], tier, surprise,
+      count, boss, due};
+    if (source?.territoryId) plan.sourceTerritory = source.territoryId;
+    if (source?.factionId) plan.sourceFaction = source.factionId;
+    if (source?.approachId) plan.sourceApproach = source.approachId;
+    if (hyakki) {
+      plan.hyakki = true;
+      if (source.dungeonId) plan.sourceDungeon = source.dungeonId;
+      if (source.dungeonName) plan.sourceDungeonName = source.dungeonName;
+    }
     const columns = {
       west:["boar","goblin","goblin","orc"], east:["orc","bandit","boar"],
       north:["moth","bandit","orc"], riverside:["shell","bandit","shell"],
       south:["goblin","goblin","orc"]
     };
-    const column = columns[plan.road];
-    plan.kinds = Array.from({length:plan.count},(_,i) => plan.boss && i === plan.count-1 ? "ram" : column[i%column.length]);
+    const leadFoe = source?.factionId && monsterFactions[source.factionId]?.foe;
+    const column = hyakki
+      ? [leadFoe || "orc", "orc", "moth", "crystal", "shell", "goblin", ...columns[plan.road]]
+      : (leadFoe ? [leadFoe, leadFoe, ...columns[plan.road]] : columns[plan.road]);
+    plan.kinds = Array.from({length:plan.count},(_,i) => {
+      if (plan.boss && i === plan.count-1) return "ram";
+      if (hyakki && plan.count >= 5 && i === plan.count-2) return "warden";
+      return column[i%column.length];
+    });
     if (observed) {
-      plan.dueWeek = Math.max(s.week,s.raids.nextWeek);
+      plan.dueWeek = source ? s.week : Math.max(s.week,s.raids.nextWeek);
       plan.observed = true;
     }
     if (surprise && !observed) beginRaid(s,plan);
@@ -3650,18 +3794,23 @@ const Guild = (() => {
   }
   function finishRaid(s,r) {
     const fallen = r.enemies.filter(e => e.hp===0);
-    const ore = fallen.length, herb = fallen.filter(e => e.boss).length;
+    const hyakkiBonus = r.hyakki && fallen.length === r.count ? 2 : 0;
+    const ore = fallen.length + hyakkiBonus, herb = fallen.filter(e => e.boss).length + hyakkiBonus;
     s.stock.ore += ore; s.stock.herb += herb;
     const repelled = fallen.length === r.count;
-    const credit = repelled ? Math.min(100-s.metrics[1],2+r.tier) : 0;
+    const credit = repelled ? Math.min(100-s.metrics[1],2+r.tier+(r.hyakki ? 5 : 0)) : 0;
     s.metrics[1] += credit;
     s.raids.credit = (s.raids.credit || 0) + credit;
     const bossKind = fallen.find(e=>e.boss)?.kind;
-    if (herb) s.milestones.unshift({week:s.week,message:roadNames[r.road]+"で"+(bossKind ? "《"+foes[bossKind].name+"》と呼ばれるヌシを討伐。" : "襲撃のヌシを討伐。")+"町の防衛の偉業として記す。"});
+    if (r.hyakki && repelled) {
+      s.milestones.unshift({week:s.week,message:roadNames[r.road]+"へ押し寄せた百鬼夜行を撃退！ 町を守り抜いた大偉業として記す。"});
+    } else if (herb) {
+      s.milestones.unshift({week:s.week,message:roadNames[r.road]+"で"+(bossKind ? "《"+foes[bossKind].name+"》と呼ばれるヌシを討伐。" : "襲撃のヌシを討伐。")+"町の防衛の偉業として記す。"});
+    }
     const {road,surprise,count,damaged,injured,gold,food,discontent} = r;
     const subsidy = s.town.landmark==="exchange" && damaged.length ? 72 : 0;
     if (subsidy) s.town.repairFund = (s.town.repairFund || 0)+subsidy;
-    s.raids.reports.unshift({contributions:r.contributions || {},landmark:s.town.landmark,subsidy,week:s.week,road,surprise,count,damaged,injured,gold,food,discontent,ore,herb,...(bossKind ? {bossKind} : {}),credit,repelled,knights:!!r.knights});
+    s.raids.reports.unshift({contributions:r.contributions || {},landmark:s.town.landmark,subsidy,week:s.week,road,surprise,count,damaged,injured,gold,food,discontent,ore,herb,...(bossKind ? {bossKind} : {}),...(r.hyakki ? {hyakki:true,sourceDungeonName:r.sourceDungeonName || null} : {}),...(r.sourceTerritory ? {sourceTerritory:r.sourceTerritory} : {}),credit,repelled,knights:!!r.knights});
     recordRaidFeats(s,s.raids.reports[0]);
     checkGuildPromotion(s);
     s.raids.active = null;
@@ -3935,6 +4084,3109 @@ const Guild = (() => {
     }
     return changed;
   }
+  // === Monster Territories, Factions, Scouting & Early Subjugation ===
+  const monsterFactions = {
+    boar: {
+      id:"boar", name:"苔イノシシの群れ", foe:"boar", color:"#5d8444", temperament:"territorial",
+      rivals:["goblin","orc"], preferred:["mossWoods","lilyHollow"], loot:"herb",
+      note:"森や沢に縄張りを作る猪の群れ。普段は穏やかだが追い詰められると暴走する。"
+    },
+    goblin: {
+      id:"goblin", name:"ゴブリン小鬼団", foe:"goblin", color:"#c4782e", temperament:"expansionist",
+      rivals:["boar","shell","bandit"], preferred:["lilyHollow","silverCanal","mossWoods"], loot:"ore",
+      note:"数で押し広げる小鬼の群れ。隙のある生息域へ素早く進出する。"
+    },
+    orc: {
+      id:"orc", name:"オーク戦団", foe:"orc", color:"#b84638", temperament:"aggressive",
+      rivals:["goblin","bandit","boar"], preferred:["amberMines","calderaCrags"], loot:"ore",
+      note:"好戦的な大柄の戦団。勢力が強まると他勢力を駆逐して拡大する。"
+    },
+    bandit: {
+      id:"bandit", name:"荒野の盗賊団", foe:"bandit", color:"#86557b", temperament:"opportunist",
+      rivals:["orc","goblin","moth"], preferred:["amberMines","starRuins"], loot:"ore",
+      note:"街道と廃墟を根城にする賊の集団。他勢力が争う隙を狙って勢力を伸ばす。"
+    },
+    shell: {
+      id:"shell", name:"水鏡ガメの古群", foe:"shell", color:"#357b8a", temperament:"defensive",
+      rivals:["goblin","crystal"], preferred:["silverCanal","lilyHollow"], loot:"herb",
+      note:"水辺を守る硬甲の群れ。他種族と共存しやすいが、縄張りを荒らされると激しく反撃する。"
+    },
+    crystal: {
+      id:"crystal", name:"晶角の群れ", foe:"crystal", color:"#4b6eb4", temperament:"territorial",
+      rivals:["orc","moth","shell"], preferred:["calderaCrags","frostPeaks"], loot:"ore",
+      note:"鉱石の魔力を帯びた魔獣の群れ。岩場や高山で他勢力とせめぎ合う。"
+    },
+    moth: {
+      id:"moth", name:"星粉ガの夜群", foe:"moth", color:"#7657a6", temperament:"swarming",
+      rivals:["crystal","bandit"], preferred:["starRuins","frostPeaks","eclipseRidge"], loot:"herb",
+      note:"星粉を撒き散らす夜行の群れ。古跡や高地で突如大発生する。"
+    }
+  };
+  const territoryStatuses = {
+    coexist: { id:"coexist", name:"安定（共存）", short:"共存", color:"#4d8a5b", note:"複数勢力の均衡が保たれ、穏やかに共存している。" },
+    tense:   { id:"tense",   name:"緊張（小競り合い）", short:"緊張", color:"#c98b2e", note:"勢力同士の争いや拡大の兆しがあり、緊張が高まっている。" },
+    danger:  { id:"danger",  name:"危険（共存崩壊）", short:"危険", color:"#c44536", note:"共存が崩れ、強勢力が暴走・拡大している。放置すると襲撃や周辺被害につながる。" }
+  };
+  const territoryDefs = {
+    mossWoods:    { id:"mossWoods",    name:"苔むす西の森",   direction:"西",   dungeon:"moss",    road:"west",      center:[-960,355],  neighbors:["eclipseRidge","lilyHollow"],  rank:0, baseThreat:1, initial:{ factions:{ boar:46, goblin:24 }, tension:24, scoutedWeek:1 } },
+    lilyHollow:   { id:"lilyHollow",   name:"鈴蘭の隠れ沢",   direction:"南西", dungeon:"hollow",  road:"west",      center:[-690,815],  neighbors:["mossWoods","starRuins"],      rank:0, baseThreat:1, initial:{ factions:{ shell:42, boar:30 }, tension:18, scoutedWeek:1 } },
+    amberMines:   { id:"amberMines",   name:"琥珀の東岩山",   direction:"東",   dungeon:"mine",    road:"east",      center:[2230,330],  neighbors:["frostPeaks","calderaCrags"],  rank:1, baseThreat:2, initial:{ factions:{ orc:44, bandit:32 }, tension:42, scoutedWeek:1 } },
+    calderaCrags: { id:"calderaCrags", name:"紅蓮の東峻嶺",   direction:"南東", dungeon:"caldera", road:"east",      center:[2120,775],  neighbors:["amberMines","silverCanal"],   rank:2, baseThreat:3, initial:{ factions:{ crystal:46, orc:34 }, tension:40, scoutedWeek:0 } },
+    silverCanal:  { id:"silverCanal",  name:"銀泉の下流谷",   direction:"南東", dungeon:"canal",   road:"riverside", center:[1540,1135], neighbors:["calderaCrags","starRuins"],   rank:1, baseThreat:2, initial:{ factions:{ shell:44, goblin:28 }, tension:28, scoutedWeek:0 } },
+    starRuins:    { id:"starRuins",    name:"星灯りの南丘陵", direction:"南",   dungeon:"archive", road:"south",     center:[640,1210],  neighbors:["silverCanal","lilyHollow"],   rank:1, baseThreat:2, initial:{ factions:{ moth:42, bandit:30 }, tension:32, scoutedWeek:0 } },
+    frostPeaks:   { id:"frostPeaks",   name:"霜天の北連峰",   direction:"北",   dungeon:"spire",   road:"north",     center:[1100,-370], neighbors:["eclipseRidge","amberMines"],  rank:2, baseThreat:3, initial:{ factions:{ crystal:46, moth:32 }, tension:30, scoutedWeek:0 } },
+    eclipseRidge: { id:"eclipseRidge", name:"無明の北西奥地", direction:"北西", dungeon:"eclipse", road:"north",     center:[-420,-280], neighbors:["frostPeaks","mossWoods"],     rank:3, baseThreat:4, initial:{ factions:{ moth:50, crystal:30 }, tension:36, scoutedWeek:0 } }
+  };
+  const subjugationTiers = {
+    standard: { name:"標準報奨", multiplier:1, bonus:0 },
+    generous: { name:"厚遇報奨", multiplier:1.4, bonus:12 }
+  };
+  const territoryStatusFor = tension => tension >= 70 ? "danger" : tension >= 40 ? "tense" : "coexist";
+  function territorySituation(zone) {
+    const dom = monsterFactions[zone.dominant], riv = zone.rival && monsterFactions[zone.rival];
+    if (zone.status === "danger") {
+      if (riv && dom.rivals.includes(riv.id))
+        return dom.name+"と"+riv.name+"の争いで共存が崩壊し、周辺が危険な状態です。";
+      return dom.name+"が勢力を急拡大させており、周辺へ溢れ出す危険があります。";
+    }
+    if (zone.status === "tense") {
+      if (riv && dom.rivals.includes(riv.id))
+        return dom.name+"と"+riv.name+"が縄張りをめぐって小競り合いを続けています。";
+      return dom.name+"の活動が活発化し、生息域の均衡が揺らいでいます。";
+    }
+    if (riv) return dom.name+"と"+riv.name+"が縄張りを分け合い、安定して共存しています。";
+    return dom.name+"が静かに縄張りを保ち、安定した状態です。";
+  }
+  function recalcTerritory(zone) {
+    const entries = Object.entries(zone.factions)
+      .filter(([id,power]) => Object.hasOwn(monsterFactions,id) && power >= 10)
+      .sort((a,b) => b[1]-a[1]);
+    if (!entries.length) {
+      const def = territoryDefs[zone.id];
+      const fallback = Object.keys(def.initial.factions)[0];
+      entries.push([fallback, 24]);
+    }
+    zone.factions = Object.fromEntries(entries.map(([id,power]) => [id, Math.max(10, Math.min(100, Math.round(power)))]));
+    zone.dominant = entries[0][0];
+    zone.rival = entries[1]?.[0] || null;
+    zone.tension = Math.max(0, Math.min(100, Math.round(zone.tension)));
+    zone.status = territoryStatusFor(zone.tension);
+    zone.situation = territorySituation(zone);
+    return zone;
+  }
+  function makeInitialZone(id) {
+    const def = territoryDefs[id], init = def.initial;
+    const zone = recalcTerritory({
+      id,
+      factions: { ...init.factions },
+      dominant: null,
+      rival: null,
+      tension: init.tension,
+      status: "coexist",
+      situation: "",
+      dangerWeeks: 0,
+      scoutedWeek: init.scoutedWeek,
+      observedStatus: null,
+      observedDominant: null,
+      observedTension: null,
+      observedWeek: 0,
+      lastEvent: "",
+      spilloverWeek: 0
+    });
+    if (init.scoutedWeek) {
+      zone.observedStatus = zone.status;
+      zone.observedDominant = zone.dominant;
+      zone.observedTension = zone.tension;
+      zone.observedWeek = init.scoutedWeek;
+    }
+    return zone;
+  }
+  function restoreTerritories(s) {
+    s.territories ??= { zones:{}, subjugations:[], reports:[], nextId:1 };
+    const t = s.territories;
+    t.zones ??= {};
+    t.subjugations ??= [];
+    t.reports ??= [];
+    t.nextId ??= 1;
+    for (const id of Object.keys(territoryDefs)) {
+      if (!t.zones[id]) t.zones[id] = makeInitialZone(id);
+      else recalcTerritory(t.zones[id]);
+    }
+  }
+  function addTerritoryReport(s, kind, territoryId, title, message) {
+    const t = s.territories;
+    const entry = { id:"rep-"+(t.nextId++), week:s.week, kind, territoryId, title, message };
+    t.reports.unshift(entry);
+    if (t.reports.length > 36) t.reports.length = 36;
+    return entry;
+  }
+  function syncZoneObservation(zone, week) {
+    zone.scoutedWeek = week;
+    zone.observedStatus = zone.status;
+    zone.observedDominant = zone.dominant;
+    zone.observedTension = zone.tension;
+    zone.observedWeek = week;
+  }
+  function scoutAptitude(s, p) {
+    const job = jobs[p.job], family = familyJob(p);
+    const specialist = family === "hunter" || family === "thief" || !!job.detect || !!job.forage || p.skills.includes("scout");
+    const spd = outfittedStat(s,p,"spd"), dex = outfittedStat(s,p,"dex");
+    const score = Math.round(spd + dex + p.level*3 + (specialist ? 18 : 0) + (p.skills.includes("scout") ? 8 : 0));
+    const coverage = score >= 48 ? 3 : specialist ? 2 : 1;
+    const label = coverage >= 3 ? "広域偵察（最大3域）" : coverage === 2 ? "偵察得意（最大2域）" : "周辺偵察（1域）";
+    return { score, specialist, coverage, label };
+  }
+  function territoryScoutCandidates(s) {
+    const solo = s.roster
+      .filter(p => available(s,p) && !awayMember(s,p.id) && currentHP(s,p) > 0)
+      .map(p => ({ kind:"person", id:p.id, name:p.name, job:jobName(p.job,p.sex), ...scoutAptitude(s,p), cost:20 }))
+      .sort((a,b) => b.score - a.score);
+    const group = parties(s)
+      .filter(team => team.phase === "prep" && team.party.length && team.decisionWeek !== s.week && team.leaveWeek !== s.week &&
+        !s.endgame.hunt?.teams.includes(partyNumber(s,team)) &&
+        !team.party.some(id => s.raids.warning?.assignments?.[id]) &&
+        team.party.every(id => available(s,person(s,id)) && currentHP(s,person(s,id)) > 0))
+      .map(team => {
+        const number = partyNumber(s,team);
+        const members = team.party.map(id => scoutAptitude(s,person(s,id)));
+        const best = members.reduce((a,b) => b.score > a.score ? b : a);
+        const score = best.score + Math.round((members.length - 1) * 6);
+        const coverage = Math.min(3, best.coverage + (members.length >= 2 && best.specialist ? 1 : 0));
+        return { kind:"party", partyNumber:number, name:team.partyProfile.name, members:team.party.map(id => person(s,id).name),
+          specialist:members.some(m => m.specialist), score, coverage,
+          label:coverage >= 3 ? "広域偵察（最大3域）" : coverage === 2 ? "偵察得意（最大2域）" : "周辺偵察（1域）", cost:30 };
+      })
+      .sort((a,b) => b.score - a.score);
+    return { solo, group };
+  }
+  function dispatchScout(s, { personId = null, partyNumber: number = null, territoryId = null } = {}) {
+    check(!s.town.repairs?.hall, "ギルドホールの修理中は偵察を派遣できません。");
+    check(!s.raids.active, "襲撃の迎撃中は偵察を派遣できません。");
+    check(!territoryId || Object.hasOwn(territoryDefs, territoryId), "偵察先の生息域を選んでください。");
+    let actors = [], actorLabel = "", cost = 20, coverage = 1, specialist = false, team = null;
+    if (number != null) {
+      team = parties(s)[number - 1];
+      check(team && team.phase === "prep" && team.party.length, "出発前のパーティーを選んでください。");
+      check(team.decisionWeek !== s.week && team.leaveWeek !== s.week, "この隊は今週すでに任務または休暇に入っています。");
+      check(!s.endgame.hunt?.teams.includes(number), "合同討伐の参加隊は偵察に送れません。");
+      check(!team.party.some(id => s.raids.warning?.assignments?.[id]), "守備配置中の隊は偵察に送れません。");
+      actors = team.party.map(id => person(s,id));
+      check(actors.every(p => available(s,p) && !awayMember(s,p.id) && currentHP(s,p) > 0), "偵察に向かえる状態の隊員だけで編成してください。");
+      const best = actors.map(p => scoutAptitude(s,p)).reduce((a,b) => b.score > a.score ? b : a);
+      specialist = actors.some(p => scoutAptitude(s,p).specialist);
+      coverage = Math.min(3, best.coverage + (actors.length >= 2 && specialist ? 1 : 0));
+      actorLabel = team.partyProfile.name;
+      cost = 30;
+    } else {
+      const p = person(s,personId);
+      check(p && available(s,p) && !awayMember(s,p.id) && currentHP(s,p) > 0, "町にいる活動可能な所属冒険者を選んでください。");
+      const apt = scoutAptitude(s,p);
+      actors = [p];
+      actorLabel = p.name;
+      specialist = apt.specialist;
+      coverage = apt.coverage;
+      cost = 20;
+    }
+    check(guildGold(s) >= cost, "偵察費（" + cost + "G）が足りません。");
+    s.gold -= cost;
+    const zones = Object.values(s.territories.zones);
+    const chosen = [];
+    if (territoryId) {
+      chosen.push(s.territories.zones[territoryId]);
+      if (coverage > 1) {
+        const neighbors = territoryDefs[territoryId].neighbors
+          .map(id => s.territories.zones[id])
+          .sort((a,b) => (b.tension - a.tension) || (a.observedWeek - b.observedWeek));
+        for (const n of neighbors) if (chosen.length < coverage) chosen.push(n);
+      }
+    } else {
+      // Auto patrol prioritizes stale/unscouted or high-tension zones so scouts catch danger early!
+      const ranked = [...zones].sort((a,b) => {
+        const scoreOf = z => (z.observedWeek === 0 ? 35 : (s.week - z.observedWeek) * 12) + (z.tension >= 60 ? 45 : z.tension >= 40 ? 22 : 0);
+        return scoreOf(b) - scoreOf(a);
+      });
+      for (const z of ranked) if (chosen.length < coverage) chosen.push(z);
+    }
+    const findings = [];
+    let alertFound = false;
+    for (const z of chosen) {
+      recalcTerritory(z);
+      syncZoneObservation(z, s.week);
+      const def = territoryDefs[z.id], dom = monsterFactions[z.dominant], st = territoryStatuses[z.status];
+      findings.push(def.name + "（" + st.short + "・" + dom.name + "／緊張" + z.tension + "）");
+      if (z.status === "danger" || z.status === "tense") alertFound = true;
+      if (scoutInspectMonsterEvents(s, z.id, actorLabel)) alertFound = true;
+    }
+    if (team) team.decisionWeek = s.week;
+    for (const p of actors) {
+      p.scoutWeek = s.week;
+      const gain = specialist ? 5 : 3;
+      const hundredths = Math.round(gain * growthRate(p) * 100) + (p.xpRemainder || 0);
+      p.xp += Math.floor(hundredths / 100);
+      p.xpRemainder = hundredths % 100;
+      while (p.xp >= 20 * p.level ** 2) {
+        p.xp -= 20 * p.level ** 2; p.level++;
+        record(p, s.week, "偵察の経験からLv." + p.level + "に成長。能力ポイント＋2。");
+      }
+      record(p, s.week, "生息域を偵察し、" + findings.join("・") + "を報告。", { scout:true });
+    }
+    const urgentZone = chosen.find(z => z.status === "danger") || chosen.find(z => z.status === "tense") || chosen[0];
+    const headline = urgentZone.status === "danger"
+      ? "危険な生息域を発見（" + territoryDefs[urgentZone.id].name + "）"
+      : urgentZone.status === "tense"
+        ? "緊張の高まりを確認（" + territoryDefs[urgentZone.id].name + "）"
+        : "生息域の偵察報告";
+    const summary = actorLabel + "が周辺を偵察しました。" + findings.join(" ／ ") + "。" +
+      (urgentZone.status === "danger"
+        ? " " + territoryDefs[urgentZone.id].name + "では共存が崩れており、早期討伐依頼の発令を推奨します。"
+        : urgentZone.status === "tense"
+          ? " " + territoryDefs[urgentZone.id].name + "は勢力争いが激化しています。大事になる前の討伐をご検討ください。"
+          : " いずれも落ち着いています。");
+    const report = addTerritoryReport(s, urgentZone.status === "danger" ? "danger" : "scout", urgentZone.id, headline, summary);
+    return { report, zones: chosen.map(z => z.id), alertFound };
+  }
+  function observeTerritoryFromExpedition(s, t) {
+    if (!s.territories) return;
+    const scout = t.unit.filter(u => u.state === "ok").map(u => person(s,u.id))
+      .find(p => p && scoutAptitude(s,p).specialist);
+    if (!scout) return;
+    const entry = Object.values(territoryDefs).find(d => d.dungeon === t.dungeon);
+    if (!entry) return;
+    const zone = s.territories.zones[entry.id];
+    const wasUnknownOrCalm = zone.observedStatus !== zone.status || zone.observedWeek < s.week;
+    syncZoneObservation(zone, s.week);
+    if (wasUnknownOrCalm && (zone.status === "danger" || zone.status === "tense")) {
+      const dom = monsterFactions[zone.dominant];
+      addTerritoryReport(s, zone.status === "danger" ? "danger" : "scout", zone.id,
+        "遠征帰りの偵察報告（" + entry.name + "）",
+        scout.name + "が遠征の道中で" + entry.name + "の異変を確認。現在「" + territoryStatuses[zone.status].short + "」（" + dom.name + "・緊張" + zone.tension + "）。");
+    }
+  }
+  function activeSubjugationFor(s, territoryId) {
+    return s.territories.subjugations.find(q => q.territoryId === territoryId && (q.status === "open" || q.status === "assigned")) || null;
+  }
+  function subjugationQuote(s, territoryId, tier = "standard") {
+    const def = territoryDefs[territoryId], zone = s.territories.zones[territoryId];
+    const spec = subjugationTiers[tier] || subjugationTiers.standard;
+    const faction = monsterFactions[zone.dominant];
+    const base = 90 + def.baseThreat * 45 + (zone.status === "danger" ? 40 : 0);
+    const reward = Math.round(base * spec.multiplier / 10) * 10;
+    const rank = def.rank;
+    const risk = zone.status === "danger" || def.baseThreat >= 3 ? "高" : def.baseThreat >= 2 ? "中" : "低";
+    const existing = activeSubjugationFor(s, territoryId);
+    const approaching = activeApproachFor(s, territoryId, true);
+    const knownThreat = zone.observedStatus === "tense" || zone.observedStatus === "danger" || !!approaching;
+    let reason = "";
+    if (existing) reason = "この生息域にはすでに早期討伐依頼が出ています。";
+    else if (!knownThreat) reason = zone.observedWeek === 0 ? "先に偵察で状況を確認してください。" : "現在は安定して共存しており、討伐依頼は不要です。";
+    else if (s.town.repairs?.hall) reason = "ギルドホールの修理が終わるまで依頼を発令できません。";
+    else if (guildGold(s) < reward) reason = "報奨金（" + reward + "G）がギルド金庫に足りません。";
+    return { reward, rank, risk, faction, tier, reason, approaching };
+  }
+  function issueSubjugationQuest(s, territoryId, tier = "standard") {
+    check(Object.hasOwn(territoryDefs, territoryId), "対象の生息域を選んでください。");
+    check(Object.hasOwn(subjugationTiers, tier), "報奨の区分を選んでください。");
+    const quote = subjugationQuote(s, territoryId, tier);
+    check(!quote.reason, quote.reason);
+    const def = territoryDefs[territoryId], zone = s.territories.zones[territoryId];
+    const approaching = quote.approaching;
+    s.gold -= quote.reward;
+    const sub = {
+      id: "sub-" + (s.territories.nextId++),
+      territoryId,
+      factionId: approaching?.factionId || zone.dominant,
+      ...(approaching ? { approachId: approaching.id } : {}),
+      title: approaching
+        ? def.name + "・" + (monsterFactions[approaching.factionId]?.name || quote.faction.name) + "の接近迎撃"
+        : def.name + "・" + quote.faction.name + "の早期討伐",
+      issuedWeek: s.week,
+      expiresWeek: s.week + 2,
+      reward: quote.reward,
+      tier,
+      rank: quote.rank,
+      risk: quote.risk,
+      assignee: null,
+      status: "open",
+      result: null
+    };
+    s.territories.subjugations.unshift(sub);
+    addTerritoryReport(s, "subjugation", territoryId, "早期討伐依頼を発令",
+      "「" + sub.title + "」（報奨" + sub.reward + "G・必要階級" + rankLabel(s,sub.rank) + "以上）を掲示しました。所属パーティーの派遣、または一般冒険者の受注を待ちます。");
+    return sub;
+  }
+  function cancelSubjugationQuest(s, questId) {
+    const sub = s.territories.subjugations.find(q => q.id === questId);
+    check(sub && sub.status === "open", "未受注の早期討伐依頼だけ取り下げられます。");
+    sub.status = "cancelled";
+    s.gold += sub.reward;
+    addTerritoryReport(s, "subjugation", sub.territoryId, "早期討伐依頼を取り下げ",
+      "「" + sub.title + "」を取り下げ、報奨金" + sub.reward + "Gを金庫に戻しました。");
+    return sub;
+  }
+  function applySubjugationOutcome(s, sub, won, actorLabel, byKind) {
+    const zone = s.territories.zones[sub.territoryId];
+    const def = territoryDefs[sub.territoryId];
+    const faction = monsterFactions[sub.factionId] || monsterFactions[zone.dominant];
+    const beforeStatus = zone.status;
+    const powerDrop = won ? Math.min(zone.factions[faction.id] || 0, 26 + (byKind === "party" ? 8 : 0)) : 8;
+    const tensionDrop = won ? (byKind === "party" ? 42 : 34) : 8;
+    if (zone.factions[faction.id] != null) zone.factions[faction.id] = Math.max(12, zone.factions[faction.id] - powerDrop);
+    zone.tension = Math.max(10, zone.tension - tensionDrop);
+    if (won) zone.dangerWeeks = 0;
+    recalcTerritory(zone);
+    syncZoneObservation(zone, s.week);
+    sub.status = won ? "completed" : "failed";
+    const lootItem = faction.loot || "ore";
+    const lootCount = won ? (byKind === "party" ? 2 : 1) : 0;
+    const preventedDanger = won && beforeStatus === "danger";
+    const approachNote = won ? onSubjugationSuccessForEvents(s, sub, actorLabel) : "";
+    const summary = won
+      ? actorLabel + "が" + def.name + "で" + faction.name + "を早期討伐！ 緊張が" + zone.tension + "（" + territoryStatuses[zone.status].short + "）まで沈静化しました。" + (approachNote ? " " + approachNote : (preventedDanger ? " 大事になる前に脅威を抑えました。" : ""))
+      : actorLabel + "が" + def.name + "で" + faction.name + "に挑みましたが撤退しました。勢力はわずかに弱まったものの、再度の討伐が必要です。";
+    sub.result = { week:s.week, success:won, by:actorLabel, byKind, summary, tensionAfter:zone.tension, statusAfter:zone.status, lootItem, lootCount, interceptedApproach:!!approachNote };
+    addTerritoryReport(s, "subjugation", sub.territoryId,
+      won ? "早期討伐に成功（" + def.name + "）" : "早期討伐は撤退（" + def.name + "）", summary);
+    if (won) {
+      s.metrics[1] = boundedScore(s.metrics[1] + (preventedDanger || approachNote ? 4 : 2));
+      if (preventedDanger || approachNote) {
+        recordFeat(s, "subjugation", def.name + "の" + faction.name + "を早期討伐し脅威を未然に防止");
+        checkGuildPromotion(s);
+      }
+    }
+    return { lootItem, lootCount, preventedDanger };
+  }
+  function subjugationPartyStatus(s, questId, number) {
+    const sub = s.territories.subjugations.find(q => q.id === questId);
+    const team = parties(s)[number - 1];
+    if (!sub || sub.status !== "open") return "受注できる早期討伐依頼ではありません。";
+    if (!team || !team.party.length) return "編成済みの隊を選んでください。";
+    if (team.phase !== "prep" || team.pendingFormation) return "帰還・編成の完了待ちです。";
+    if (team.decisionWeek === s.week || team.leaveWeek === s.week) return "今週はすでに予定が入っています。";
+    if (s.endgame.hunt?.teams.includes(number)) return "合同討伐に参加予定です。";
+    if (s.raids.active || team.party.some(id => s.raids.warning?.assignments?.[id])) return "町の防衛中です。";
+    if (!partyQualifies(s, team.party, sub.rank)) return "隊員全員に" + rankLabel(s,sub.rank) + "以上が必要です。";
+    if (team.party.some(id => !available(s,person(s,id)) || awayMember(s,id) || currentHP(s,person(s,id)) <= 0))
+      return "療養・偵察・遠征中の隊員がいます。";
+    return "";
+  }
+  function dispatchSubjugationParty(s, questId, number) {
+    const issue = subjugationPartyStatus(s, questId, number);
+    check(!issue, issue);
+    const sub = s.territories.subjugations.find(q => q.id === questId);
+    const team = parties(s)[number - 1];
+    const def = territoryDefs[sub.territoryId];
+    const zone = s.territories.zones[sub.territoryId];
+    const faction = monsterFactions[sub.factionId] || monsterFactions[zone.dominant];
+    const foeSpec = foes[faction.foe] || foes.boar;
+    sub.assignee = { kind:"party", partyNumber:number, name:team.partyProfile.name, week:s.week };
+    const members = team.party.map(id => person(s,id));
+    const partyPower = members.reduce((sum,p) => {
+      const offense = Math.max(outfittedStat(s,p,"atk"), outfittedStat(s,p,"magic"), outfittedStat(s,p,"dex"));
+      const blade = s.wielder === p.id ? bladeMultiplier(s.weaponQuality) : 1;
+      return sum + Math.round((offense * blade + outfittedStat(s,p,"def") + p.skills.length * 3) * moraleMultiplier(p));
+    }, 0);
+    const threatPower = Math.round((foeSpec.hp + foeSpec.atk + foeSpec.def) * (0.55 + def.baseThreat * 0.22 + (zone.tension >= 70 ? 0.18 : 0)));
+    const won = partyPower >= threatPower * 0.72;
+    team.decisionWeek = s.week;
+    delete team.questOffer;
+    const { lootItem, lootCount } = applySubjugationOutcome(s, sub, won, team.partyProfile.name, "party");
+    if (won) {
+      s.stock[lootItem] += lootCount;
+      const tribute = Math.floor(sub.reward * s.tributeRate / 100);
+      team.wallet = Math.min(partyWalletCap, team.wallet + sub.reward - tribute);
+      s.gold += tribute;
+    }
+    const xpGain = won ? 5 + def.baseThreat * 2 : 3;
+    for (const p of members) {
+      const maxHp = outfittedStat(s,p,"hp");
+      const lossRatio = won ? Math.max(0.08, Math.min(0.35, threatPower / Math.max(1, partyPower * 3.2))) : 0.65;
+      p.missingHP = Math.min(maxHp - 1, p.missingHP + Math.max(1, Math.round(maxHp * lossRatio)));
+      p.spentMP = Math.min(maxMP(p), p.spentMP + Math.min(maxMP(p), won ? 4 : 6));
+      p.morale = boundedScore(p.morale + (won ? 5 : -4));
+      const hundredths = Math.round(xpGain * growthRate(p) * 100) + (p.xpRemainder || 0);
+      p.xp += Math.floor(hundredths / 100);
+      p.xpRemainder = hundredths % 100;
+      while (p.xp >= 20 * p.level ** 2) {
+        p.xp -= 20 * p.level ** 2; p.level++;
+        record(p, s.week, "Lv." + p.level + "に成長。能力ポイント＋2。");
+      }
+      record(p, s.week, "早期討伐依頼「" + sub.title + "」に" + (won ? "成功。" : "挑み撤退。"), { subjugation:true, questSuccess:won });
+    }
+    return sub;
+  }
+  function assignGuestSubjugation(s, p) {
+    if (!s.territories?.subjugations?.length) return false;
+    const open = s.territories.subjugations
+      .filter(q => q.status === "open" && qualifies(s, p, q.rank))
+      .sort((a,b) => {
+        const za = s.territories.zones[a.territoryId], zb = s.territories.zones[b.territoryId];
+        return Number(zb.status === "danger") - Number(za.status === "danger") || b.reward - a.reward;
+      });
+    const sub = open[0];
+    if (!sub) return false;
+    sub.status = "assigned";
+    sub.assignee = { kind:"guest", personId:p.id, name:p.name, week:s.week };
+    p.mission = { week:s.week, subjugationId:sub.id, territoryId:sub.territoryId };
+    addTerritoryReport(s, "subjugation", sub.territoryId, "一般冒険者が早期討伐を受注",
+      "一般冒険者の" + p.name + "（" + rankName(s,p) + "）が「" + sub.title + "」を引き受け、" + territoryDefs[sub.territoryId].name + "へ向かいました。");
+    return true;
+  }
+  function resolveGuestSubjugation(s, p) {
+    const sub = s.territories.subjugations.find(q => q.id === p.mission.subjugationId);
+    if (!sub) return;
+    const def = territoryDefs[sub.territoryId];
+    const zone = s.territories.zones[sub.territoryId];
+    const faction = monsterFactions[sub.factionId] || monsterFactions[zone.dominant];
+    const spec = subjugationTiers[sub.tier] || subjugationTiers.standard;
+    const guestScore = 52 + (p.rank - sub.rank) * 16 + p.level * 5 + spec.bonus + (uniqueGuests[p.id] ? 18 : 0) - def.baseThreat * 6 - (zone.status === "danger" ? 6 : 0);
+    const chance = Math.max(30, Math.min(95, guestScore));
+    const won = Math.random() * 100 < chance;
+    const { lootItem, lootCount } = applySubjugationOutcome(s, sub, won, "一般冒険者・" + p.name, "guest");
+    const lootGold = won ? Math.floor(sub.reward / 10) : 0;
+    if (won) {
+      s.market.gold += lootGold;
+      s.market[lootItem] += lootCount;
+    } else {
+      p.missingHP = Math.min(outfittedStat(s,p,"hp") - 1, p.missingHP + Math.max(4, Math.round(outfittedStat(s,p,"hp") * 0.4)));
+    }
+    s.market.returns.push({ name:p.name, subjugation:sub.id, territoryId:sub.territoryId, title:sub.title, success:won, lootItem, gold:lootGold });
+    record(p, s.week, "早期討伐依頼「" + sub.title + "」に" + (won ? "成功し、" + def.name + "から帰還。" : "挑んだが撤退して帰還。"), { subjugation:true, questSuccess:won });
+    p.contacts = (p.contacts || 0) + 1;
+  }
+  function advanceTerritories(s) {
+    restoreTerritories(s);
+    const t = s.territories;
+    // Expire overdue open subjugation quests and refund escrowed guild gold.
+    for (const sub of t.subjugations) {
+      if (sub.status === "open" && s.week > sub.expiresWeek) {
+        sub.status = "expired";
+        s.gold += sub.reward;
+        addTerritoryReport(s, "subjugation", sub.territoryId, "早期討伐依頼が期限切れ",
+          "「" + sub.title + "」は受注がないまま期限を迎え、報奨金" + sub.reward + "Gを金庫に戻しました。");
+      }
+    }
+    const zones = Object.values(t.zones);
+    const expansions = [];
+    for (const zone of zones) {
+      const def = territoryDefs[zone.id];
+      const prevStatus = zone.status;
+      const entries = Object.entries(zone.factions).sort((a,b) => b[1] - a[1]);
+      // 1. Natural growth by faction temperament.
+      for (const [fid, power] of entries) {
+        const f = monsterFactions[fid];
+        const homeBonus = f.preferred.includes(zone.id) ? 1 : 0;
+        let delta = 1 + homeBonus;
+        if (f.temperament === "aggressive") delta += 2 + Math.floor(Math.random() * 4);
+        else if (f.temperament === "expansionist") delta += 2 + Math.floor(Math.random() * 3);
+        else if (f.temperament === "swarming") delta += Math.random() < 0.35 ? 6 : 1;
+        else if (f.temperament === "opportunist") delta += entries.length >= 2 ? 3 : 1;
+        else if (f.temperament === "defensive") delta += 1;
+        else delta += Math.floor(Math.random() * 3);
+        zone.factions[fid] = Math.min(100, power + delta);
+      }
+      // 2. Inter-faction rivalry, coexistence, or collapse.
+      const updated = Object.entries(zone.factions).sort((a,b) => b[1] - a[1]);
+      const [domId, domPower] = updated[0];
+      const dom = monsterFactions[domId];
+      const second = updated[1];
+      let tensionDelta = 0;
+      if (second) {
+        const [rivId, rivPower] = second;
+        const rivals = dom.rivals.includes(rivId) || monsterFactions[rivId].rivals.includes(domId);
+        if (rivals) {
+          // Clashing rivals raise tension and the stronger pushes down the weaker.
+          const clash = 3 + Math.floor(Math.random() * 5);
+          tensionDelta += clash;
+          const push = 2 + Math.floor(Math.random() * 4);
+          zone.factions[rivId] = Math.max(0, rivPower - push);
+          if (zone.factions[rivId] < 10) {
+            delete zone.factions[rivId];
+            tensionDelta += 6;
+            zone.lastEvent = dom.name + "が" + monsterFactions[rivId].name + "を追い出し、均衡が崩れました。";
+            if (zone.observedWeek) {
+              addTerritoryReport(s, "conflict", zone.id, "勢力争いで共存が崩壊（" + def.name + "）",
+                def.name + "で" + zone.lastEvent);
+            }
+          }
+        } else if (domPower < 68) {
+          // Compatible factions coexist relatively peacefully.
+          tensionDelta += Math.random() < 0.65 ? -2 : 2;
+        } else {
+          // Even compatible coexistence strains if one group grows too large.
+          tensionDelta += 4;
+        }
+      } else {
+        tensionDelta += domPower >= 68 ? 5 : -2;
+      }
+      // 3. Strong faction expansion into a neighboring territory.
+      if (domPower >= 70 && Math.random() < 0.45) {
+        const targetId = def.neighbors[Math.floor(Math.random() * def.neighbors.length)];
+        expansions.push({ from:zone.id, to:targetId, factionId:domId, amount:14 + Math.floor(Math.random() * 8) });
+        tensionDelta += 5;
+      }
+      zone.tension = Math.max(0, Math.min(100, zone.tension + tensionDelta));
+      recalcTerritory(zone);
+      // Observatory keeps watch on rising threats; severe danger (>=85) leaks as traveler rumor.
+      if (s.town.landmark === "observatory" && zone.status !== "coexist") syncZoneObservation(zone, s.week);
+      else if (zone.tension >= 85 && zone.observedStatus !== "danger") {
+        zone.observedStatus = "danger";
+        zone.observedDominant = zone.dominant;
+        zone.observedTension = zone.tension;
+        zone.observedWeek = s.week;
+        addTerritoryReport(s, "danger", zone.id, "旅人からの急報（" + def.name + "）",
+          def.name + "で" + monsterFactions[zone.dominant].name + "の勢力が手に負えないほど膨れ上がっていると旅人が伝えてきました。");
+      }
+      if (prevStatus !== "danger" && zone.status === "danger" && zone.observedWeek >= s.week - 3) {
+        addTerritoryReport(s, "danger", zone.id, "生息域が危険状態へ（" + def.name + "）",
+          def.name + "の緊張が臨界に達し、危険状態に入りました。早期討伐依頼の発令を検討してください。");
+      }
+    }
+    // Apply cross-border faction expansions (blunted if target territory is guarded by an operational fort).
+    for (const exp of expansions) {
+      const target = t.zones[exp.to], fromDef = territoryDefs[exp.from], toDef = territoryDefs[exp.to];
+      const guardFort = s.forts?.sites?.[exp.to];
+      const guarded = !!guardFort && guardFort.garrison.length > 0 && !guardFort.damaged;
+      const effAmount = guarded ? Math.max(3, Math.round(exp.amount * 0.35)) : exp.amount;
+      const effTension = guarded ? 2 : 7;
+      target.factions[exp.factionId] = Math.min(100, (target.factions[exp.factionId] || 0) + effAmount);
+      target.tension = Math.min(100, target.tension + effTension);
+      target.lastEvent = guarded
+        ? fromDef.name + "からの" + monsterFactions[exp.factionId].name + "の進出を砦が食い止めました。"
+        : fromDef.name + "から" + monsterFactions[exp.factionId].name + "が勢力を拡大して進出。";
+      recalcTerritory(target);
+      if (!guarded && target.observedWeek) {
+        addTerritoryReport(s, "conflict", target.id, "勢力拡大の兆し（" + toDef.name + "）",
+          fromDef.name + "の" + monsterFactions[exp.factionId].name + "が" + toDef.name + "へ勢力を広げています。");
+      }
+    }
+    // 4. Neglected dangerous territories escalate into raids or peripheral harm.
+    const raidsAllowed = s.raids.nextWeek <= s.week + 20 && s.week >= 4;
+    const hyakkiImminent = s.monsterEvents?.approaches?.some(a => a.status === "approaching" && a.kind === "hyakki" && a.step >= a.totalSteps - 1);
+    for (const zone of zones) {
+      const handled = !!activeSubjugationFor(s, zone.id) || !!activeApproachFor(s, zone.id);
+      if (zone.status === "danger" && !handled) zone.dangerWeeks = (zone.dangerWeeks || 0) + 1;
+      else if (zone.status !== "danger") zone.dangerWeeks = 0;
+      if (zone.status === "danger" && !handled && zone.dangerWeeks >= 3 && raidsAllowed) {
+        const def = territoryDefs[zone.id], dom = monsterFactions[zone.dominant];
+        const fort = s.forts?.sites?.[zone.id];
+        if (fort && fort.garrison.length > 0 && !fort.damaged) {
+          const fp = fortPower(s, zone.id);
+          const threshold = 45 + def.baseThreat * 15;
+          if (fp.power >= threshold) {
+            fort.hp = Math.max(10, fort.hp - (8 + def.baseThreat * 3));
+            fort.repelledCount = (fort.repelledCount || 0) + 1;
+            fort.lastEvent = dom.name + "の溢れ出しを砦で自動撃退しました。";
+            zone.tension = Math.max(35, zone.tension - 24);
+            zone.dangerWeeks = 0;
+            recalcTerritory(zone);
+            syncZoneObservation(zone, s.week);
+            const names = fort.garrison.map(id => person(s, id)?.name).filter(Boolean).join("・");
+            s.stock[dom.loot || "ore"] += 1;
+            s.metrics[1] = boundedScore(s.metrics[1] + 2);
+            const msg = def.name + "の砦（" + names + "）が、溢れ出した" + dom.name + "を街に近づく前に自動撃退しました！（砦耐久 " + fort.hp + "/" + fort.maxHP + "）";
+            addFortReport(s, "fort-repel", zone.id, "砦が魔物の溢れ出しを自動撃退（" + def.name + "）", msg);
+            continue;
+          } else {
+            const dmg = 26 + def.baseThreat * 6;
+            fort.hp = Math.max(0, fort.hp - dmg);
+            if (fort.hp === 0) fort.damaged = true;
+            fort.lastEvent = dom.name + "の溢れ出しを止めきれず、砦が被害を受けました。";
+            const names = fort.garrison.map(id => person(s, id)?.name).filter(Boolean).join("・");
+            const msg = def.name + "の砦（" + names + "）より急報：" + dom.name + "の勢いが手に余り、自動では止めきれませんでした！" +
+              (fort.damaged ? "砦が損壊し修理が必要です。" : "砦耐久は残り" + fort.hp + "/" + fort.maxHP + "。") + " 本隊での迎撃・街の防衛をお願いします！";
+            addFortReport(s, "fort-sos", zone.id, "砦から急報：敵が手に余る（" + def.name + "）", msg, true);
+          }
+        }
+        if (!s.raids.active && !s.raids.warning && !hyakkiImminent) {
+          raidForecast(s, s.town.landmark === "observatory", { territoryId:zone.id, road:def.road, factionId:zone.dominant });
+          zone.tension = Math.max(45, zone.tension - 24);
+          zone.dangerWeeks = 0;
+          zone.spilloverWeek = s.week;
+          recalcTerritory(zone);
+          syncZoneObservation(zone, s.week);
+          addTerritoryReport(s, "spillover", zone.id, "危険生息域から襲撃が発生（" + def.name + "）",
+            "放置された" + def.name + "の" + dom.name + "が" + roadNames[def.road] + "へ溢れ出しました！ 町への襲撃に備えてください。");
+        } else {
+          // Peripheral damage along outer roads when a raid is already underway.
+          const foodLoss = Math.min(s.town.food, 2);
+          s.town.food -= foodLoss;
+          s.metrics[3] = boundedScore(s.metrics[3] - 2);
+          zone.dangerWeeks = 1;
+          zone.spilloverWeek = s.week;
+          syncZoneObservation(zone, s.week);
+          addTerritoryReport(s, "spillover", zone.id, "周辺街道に被害（" + def.name + "）",
+            def.name + "から溢れた" + dom.name + "が周辺街道を荒らし、" + (foodLoss ? "食料備蓄" + foodLoss + "と" : "") + "町の安心感が損なわれました（満足度−2）。");
+        }
+      }
+    }
+  }
+  function territorySnapshot(s, id) {
+    restoreTerritories(s);
+    restoreMonsterEvents(s);
+    restoreForts(s);
+    const def = territoryDefs[id], zone = s.territories.zones[id];
+    const fresh = zone.observedWeek > 0 && (s.week - zone.observedWeek) <= 4;
+    const displayStatus = zone.observedStatus;
+    const displayDominant = zone.observedDominant;
+    const displayTension = zone.observedTension;
+    const activeSub = activeSubjugationFor(s, id);
+    const quote = subjugationQuote(s, id, "standard");
+    const approaches = s.monsterEvents.approaches.filter(a => a.territoryId === id && a.status === "approaching" && a.detected);
+    const emergentDungeons = Object.values(s.monsterEvents.dungeons).filter(d => d.territoryId === id && !d.collapsed && dungeonOpen(s, d.id));
+    const staticGrowth = s.monsterEvents.growth[def.dungeon]?.stage > 0 && dungeonOpen(s, def.dungeon)
+      ? { id: def.dungeon, name: dungeons[def.dungeon].name, ...s.monsterEvents.growth[def.dungeon] } : null;
+    const fort = fortSnapshot(s, id);
+    return {
+      id, def, zone, fresh,
+      displayStatus,
+      displayDominant,
+      displayTension,
+      activeSub,
+      quote,
+      approaches,
+      emergentDungeons,
+      staticGrowth,
+      fort
+    };
+  }
+  // === Approaching Threats, Emergent Dungeons, Dungeon Growth & Hyakki Yagyo ===
+  const dungeonGrowthStages = [
+    { stage:0, name:"静穏", short:"静穏", color:"#4d8a5b", note:"ダンジョンは落ち着いており、大きな異変はありません。" },
+    { stage:1, name:"拡張の兆し", short:"成長Ⅰ", color:"#c98b2e", note:"地下の脈動が強まり、奥に新たな層が広がり始めています（深さ＋1・魔物強化）。" },
+    { stage:2, name:"魔物増殖", short:"成長Ⅱ", color:"#d2692e", note:"魔物の数と強さが明らかに増し、入口付近まで気配が濃くなっています（深さ＋2・魔物増員）。" },
+    { stage:3, name:"臨界（溢れ寸前）", short:"臨界", color:"#a8283e", note:"ダンジョンが魔物で満ちあふれています！ 早期に踏破しないと百鬼夜行となって街へ溢れ出します。" }
+  ];
+  const emergentDungeonTemplates = {
+    rootCrypt: {
+      id:"rootCrypt", territoryId:"mossWoods", name:"根絡みの古穴", baseFloors:3, lanes:3, distance:2, level:2, rank:1,
+      factionId:"boar", reinforce:"goblin",
+      pattern:"古樹の根が絡み合う新出の地下穴。成長すると奥の層が広がり、森の魔物が集まりやすくなる。",
+      landmarks:["根の降り口","湿った苔棚","牙獣の寝床","樹液の回廊","埋もれた荷箱"],
+      packs:[["boar","goblin"],["goblin","goblin"],["orc","boar"]]
+    },
+    mistSinkhole: {
+      id:"mistSinkhole", territoryId:"lilyHollow", name:"霧湧きの陥没窟", baseFloors:3, lanes:3, distance:2, level:2, rank:1,
+      factionId:"shell", reinforce:"moth",
+      pattern:"沢のほとりに突如口を開けた陥没窟。濃い霧の中に水辺と夜の魔物が棲みつく。",
+      landmarks:["霧の竪穴","水滴の岸","濁り溜まり","鍾乳の抜け道","沈みかけた箱"],
+      packs:[["shell","goblin"],["moth","shell"],["orc","shell"]]
+    },
+    ironFissure: {
+      id:"ironFissure", territoryId:"amberMines", name:"赤鉄の裂け目", baseFloors:4, lanes:3, distance:3, level:2, rank:1,
+      factionId:"orc", reinforce:"crystal",
+      pattern:"東岩山の地割れから湧いた赤鉄の迷宮。好戦的な魔物が集まりやすく、放置すると急速に深まる。",
+      landmarks:["赤い地割れ","鉱脈の棚","戦団のたまり場","崩落坑道","古鉄の資材箱"],
+      packs:[["orc","bandit"],["crystal","bandit"],["orc","crystal"],["orc","orc"]]
+    },
+    emberVent: {
+      id:"emberVent", territoryId:"calderaCrags", name:"地熱の噴気洞", baseFloors:4, lanes:3, distance:4, level:3, rank:2,
+      factionId:"crystal", reinforce:"orc",
+      pattern:"峻嶺の岩肌から熱気とともに開いた洞穴。魔力を帯びた魔獣が熱源を求めて増殖する。",
+      landmarks:["熱気の階段","灰苔の淵","溶岩溜まりの脇","灼熱回廊","耐熱の保管箱"],
+      packs:[["crystal","orc"],["shell","crystal"],["orc","crystal"],["crystal","crystal"]]
+    },
+    sunkenWeir: {
+      id:"sunkenWeir", territoryId:"silverCanal", name:"沈み水門の深穴", baseFloors:4, lanes:3, distance:3, level:2, rank:1,
+      factionId:"shell", reinforce:"goblin",
+      pattern:"下流谷の水位変化で現れた古水門の奥。小鬼と水辺の魔物が群れを成して広がっている。",
+      landmarks:["水門の縦坑","苔むす水路","小鬼の見張り場","水没回廊","漂着した木箱"],
+      packs:[["goblin","shell"],["goblin","goblin"],["orc","shell"],["shell","crystal"]]
+    },
+    starVault: {
+      id:"starVault", territoryId:"starRuins", name:"星落ちの地下堂", baseFloors:4, lanes:4, distance:3, level:3, rank:2,
+      factionId:"moth", reinforce:"bandit",
+      pattern:"南丘陵の地下に突如開いた古祭殿。星粉を纏う魔物が集い、成長すると不気味な光が漏れる。",
+      landmarks:["星紋の階段","夜露の庭","鱗粉の回廊","封印の間","星銀の小箱","月光の渡り廊下","古碑の間","奥の宝庫"],
+      packs:[["moth","bandit"],["moth","moth"],["crystal","moth"],["orc","moth"]]
+    },
+    frostCavern: {
+      id:"frostCavern", territoryId:"frostPeaks", name:"氷柱の深淵洞", baseFloors:5, lanes:4, distance:4, level:4, rank:2,
+      factionId:"crystal", reinforce:"moth",
+      pattern:"北連峰の氷河が裂けて現れた氷洞。強靭な魔獣が巣食い、溢れれば大きな災厄となる。",
+      landmarks:["氷の階段","霜花の棚","凍てつく巣穴","氷柱回廊","凍土の荷箱","氷橋","静寂の間","結晶庫"],
+      packs:[["crystal","moth"],["shell","crystal"],["orc","crystal"],["crystal","crystal"],["orc","moth"]]
+    },
+    voidChasm: {
+      id:"voidChasm", territoryId:"eclipseRidge", name:"無明の裂谷", baseFloors:5, lanes:4, distance:5, level:4, rank:3,
+      factionId:"moth", reinforce:"crystal",
+      pattern:"北西奥地に口を開けた底知れぬ裂谷。闇の魔物が絶えず湧き、成長の兆しが極めて危険。",
+      landmarks:["闇の降り口","月影の苔地","魔獣の巣窟","黒曜回廊","古の遺物箱","深淵の橋","星影の間","暗黒宝庫"],
+      packs:[["moth","crystal"],["orc","moth"],["crystal","crystal"],["orc","crystal"],["moth","crystal"]]
+    }
+  };
+  function restoreMonsterEvents(s) {
+    s.monsterEvents ??= {
+      approaches: [],
+      dungeons: {},
+      growth: {},
+      nextApproachWeek: 0,
+      nextSpawnWeek: 0,
+      nextHyakkiWeek: 0,
+      nextId: 1,
+      history: []
+    };
+    const me = s.monsterEvents;
+    me.approaches ??= [];
+    me.dungeons ??= {};
+    me.growth ??= {};
+    me.nextApproachWeek ??= 0;
+    me.nextSpawnWeek ??= 0;
+    me.nextHyakkiWeek ??= 0;
+    me.nextId ??= 1;
+    me.history ??= [];
+    for (const d of Object.values(me.dungeons)) {
+      d.stage ??= 0;
+      d.growthPoints ??= 0;
+      d.baseFloors ??= d.floors;
+      d.floors = d.baseFloors + d.stage;
+      d.clearedCount ??= 0;
+    }
+  }
+  function worldThreatStage(s) {
+    const grade = s.guildProgress?.grade || 0;
+    const renown = fame(s);
+    const clears = s.history.filter(r => r.cleared).length;
+    if (s.week < 8) return 0;
+    if (grade === 0 && (clears < 3 || renown < 12)) return 0;
+    if (s.week >= 16 && (grade >= 2 || (grade >= 1 && renown >= 34 && clears >= 6))) return 3;
+    if (s.week >= 12 && grade >= 1 && (grade >= 2 || clears >= 4 || renown >= 22)) return 2;
+    return 1;
+  }
+  function dungeonGrowthStage(s, id) {
+    if (!s?.monsterEvents) return 0;
+    const em = s.monsterEvents.dungeons[id];
+    if (em) return em.stage || 0;
+    return s.monsterEvents.growth[id]?.stage || 0;
+  }
+  function activeApproachFor(s, territoryId, detectedOnly = false) {
+    restoreMonsterEvents(s);
+    return s.monsterEvents.approaches.find(a =>
+      a.territoryId === territoryId && a.status === "approaching" && (!detectedOnly || a.detected)) || null;
+  }
+  function recordMonsterEvent(s, kind, title, message, extra = {}) {
+    restoreMonsterEvents(s);
+    const entry = { id:"mev-"+(s.monsterEvents.nextId++), week:s.week, kind, title, message, ...extra };
+    s.monsterEvents.history.unshift(entry);
+    if (s.monsterEvents.history.length > 30) s.monsterEvents.history.length = 30;
+    return entry;
+  }
+  function startMonsterApproach(s, territoryId, opts = {}) {
+    restoreTerritories(s);
+    restoreMonsterEvents(s);
+    const def = territoryDefs[territoryId];
+    check(def, "対象の生息域を確認してください。");
+    const zone = s.territories.zones[territoryId];
+    const kind = opts.kind === "hyakki" ? "hyakki" : "horde";
+    const factionId = opts.factionId || zone.dominant;
+    const faction = monsterFactions[factionId] || monsterFactions.orc;
+    const totalSteps = opts.totalSteps || 3;
+    const baseCount = kind === "hyakki"
+      ? (opts.count || Math.max(7, 6 + (s.raids?.peak || 0) + def.baseThreat))
+      : (opts.count || Math.max(3, 3 + Math.floor(def.baseThreat / 2) + Math.floor((s.raids?.peak || 0) / 2)));
+    const fortLookout = s.forts?.sites?.[territoryId];
+    const fortWatching = !!fortLookout && fortLookout.garrison.length > 0 && !fortLookout.damaged;
+    const detected = kind === "hyakki" || opts.detected === true || fortWatching ||
+      s.town.landmark === "observatory" || (zone.observedWeek > 0 && s.week - zone.observedWeek <= 4);
+    const approach = {
+      id: "app-" + (s.monsterEvents.nextId++),
+      kind,
+      territoryId,
+      road: def.road,
+      factionId,
+      dungeonId: opts.dungeonId || null,
+      dungeonName: opts.dungeonName || null,
+      title: kind === "hyakki"
+        ? (opts.dungeonName ? opts.dungeonName + "から溢れた百鬼夜行" : def.name + "方面の百鬼夜行")
+        : def.name + "の" + faction.name + "が街へ接近",
+      startedWeek: s.week,
+      totalSteps,
+      step: 1,
+      detected,
+      detectedWeek: detected ? s.week : 0,
+      strength: kind === "hyakki" ? def.baseThreat + 3 : def.baseThreat + (zone.status === "danger" ? 1 : 0),
+      count: baseCount,
+      initialCount: baseCount,
+      tierBonus: kind === "hyakki" ? 2 : 0,
+      boss: kind === "hyakki" || def.baseThreat >= 3,
+      intercepts: [],
+      status: "approaching",
+      resolvedWeek: null,
+      resolvedBy: null
+    };
+    s.monsterEvents.approaches.unshift(approach);
+    if (detected) {
+      if (zone.observedStatus !== "danger") {
+        zone.observedStatus = "danger";
+        zone.observedDominant = factionId;
+        zone.observedTension = Math.max(zone.tension, 72);
+        zone.observedWeek = s.week;
+      }
+      if (kind === "hyakki") {
+        const msg = (opts.dungeonName ? "成長しきった「" + opts.dungeonName + "」から魔物が溢れ出し、" : def.name + "方面で") +
+          "**百鬼夜行**（推定" + approach.count + "体規模）が" + roadNames[def.road] + "へ向かって進行を始めました！" +
+          " 到達まで約" + (totalSteps - 1) + "週。防衛施設の整備、討伐隊の迎撃派遣、または発生元ダンジョンの討伐で備えてください。";
+        addTerritoryReport(s, "hyakki", territoryId, "緊急警報：百鬼夜行が発生！", msg);
+        recordMonsterEvent(s, "hyakki", "百鬼夜行が発生", msg, { territoryId, approachId:approach.id, dungeonId:approach.dungeonId });
+      } else {
+        const msg = def.name + "から危険な" + faction.name + "が" + roadNames[def.road] + "方面へ移動を始めています（到達まで約" + (totalSteps - 1) + "週）。" +
+          " 早めに早期討伐依頼や討伐隊の迎撃を出せば、街に届く前に食い止められます。";
+        addTerritoryReport(s, "approach", territoryId, "接近する脅威の兆し（" + def.name + "）", msg);
+        recordMonsterEvent(s, "approach", "モンスター群れが接近開始", msg, { territoryId, approachId:approach.id });
+      }
+    }
+    return approach;
+  }
+  function spawnEmergentDungeon(s, territoryId = null, templateId = null, opts = {}) {
+    restoreTerritories(s);
+    restoreMonsterEvents(s);
+    const activeDungeons = Object.values(s.monsterEvents.dungeons).filter(d => !d.collapsed);
+    let template = templateId ? emergentDungeonTemplates[templateId] : null;
+    if (!template && territoryId) {
+      template = Object.values(emergentDungeonTemplates).find(t => t.territoryId === territoryId);
+    }
+    if (!template) {
+      const usedTemplates = new Set(activeDungeons.map(d => d.templateId));
+      const pool = Object.values(emergentDungeonTemplates).filter(t => !usedTemplates.has(t.id));
+      const candidates = pool.length ? pool : Object.values(emergentDungeonTemplates);
+      const maxRank = Math.max(1, ...s.roster.map(p => p.rank || 0)) + 1;
+      const fitting = candidates.filter(t => t.rank <= maxRank);
+      const pickList = fitting.length ? fitting : candidates;
+      template = pickList[Math.floor(Math.random() * pickList.length)];
+    }
+    const targetTerritory = territoryId || template.territoryId;
+    const def = territoryDefs[targetTerritory];
+    const zone = s.territories.zones[targetTerritory];
+    const id = "emergent-" + (s.monsterEvents.nextId++);
+    const sameNameCount = Object.values(s.monsterEvents.dungeons).filter(d => d.templateId === template.id).length;
+    const name = sameNameCount > 0 ? template.name + "・第" + (sameNameCount + 1) + "口" : template.name;
+    const dungeon = {
+      id,
+      templateId: template.id,
+      territoryId: targetTerritory,
+      road: def.road,
+      factionId: template.factionId,
+      name,
+      baseFloors: template.baseFloors,
+      floors: template.baseFloors,
+      lanes: template.lanes,
+      distance: template.distance,
+      level: template.level,
+      rank: template.rank,
+      pattern: template.pattern,
+      landmarks: [...template.landmarks],
+      spawnedWeek: s.week,
+      stage: 0,
+      growthPoints: 0,
+      clearedCount: 0,
+      collapsed: false,
+      lastGrowthWeek: s.week
+    };
+    s.monsterEvents.dungeons[id] = dungeon;
+    zone.tension = Math.min(100, zone.tension + 10);
+    zone.lastEvent = "新たなダンジョン「" + name + "」が湧出しました。";
+    recalcTerritory(zone);
+    const immediateDiscover = opts.discovered === true ||
+      s.town.landmark === "observatory" ||
+      (zone.observedWeek > 0 && s.week - zone.observedWeek <= 4);
+    if (immediateDiscover || opts.discovered !== false) {
+      const reason = s.town.landmark === "observatory"
+        ? "天文台が" + def.name + "の地脈の乱れを捉え、新たなダンジョンが湧出したことを確認しました。"
+        : (zone.observedWeek > 0 && s.week - zone.observedWeek <= 4)
+          ? def.name + "の偵察記録と旅人の報告から、新たなダンジョンが湧出したことが分かりました。"
+          : def.name + "を通った旅人が、見慣れない洞穴が新たに口を開けていたと伝書で知らせてきました。";
+      discover(s, id, reason, null, true, { emergent:true, territoryId:targetTerritory });
+      addTerritoryReport(s, "spawn", targetTerritory, "新たなダンジョンが湧出（" + name + "）",
+        def.name + "に新しいダンジョン「" + name + "」（" + dungeon.floors + "層）が湧出しました。放置すると成長し、魔物が溢れる恐れがあります。");
+      recordMonsterEvent(s, "spawn", "ダンジョン湧出：" + name, reason, { territoryId:targetTerritory, dungeonId:id });
+    }
+    return dungeon;
+  }
+  function growDungeon(s, dungeonId, points = 1, forceStage = null) {
+    restoreTerritories(s);
+    restoreMonsterEvents(s);
+    const em = s.monsterEvents.dungeons[dungeonId];
+    const staticD = !em && Object.hasOwn(dungeons, dungeonId) ? dungeons[dungeonId] : null;
+    check(em || staticD, "成長対象のダンジョンが見つかりません。");
+    const target = em || (s.monsterEvents.growth[dungeonId] ??= { stage:0, growthPoints:0, lastGrowthWeek:s.week, overflowedWeek:0 });
+    const prevStage = target.stage || 0;
+    if (forceStage != null) {
+      target.stage = Math.max(0, Math.min(3, forceStage));
+      target.growthPoints = 0;
+    } else {
+      target.growthPoints = (target.growthPoints || 0) + points;
+      const threshold = em ? 2 : 3;
+      if (target.growthPoints >= threshold && target.stage < 3) {
+        target.stage++;
+        target.growthPoints = 0;
+      }
+    }
+    if (em) em.floors = em.baseFloors + em.stage;
+    const def = Object.values(territoryDefs).find(z => z.id === (em?.territoryId) || z.dungeon === dungeonId) || territoryDefs.mossWoods;
+    const zone = s.territories.zones[def.id];
+    const name = em ? em.name : staticD.name;
+    const info = dungeonInfo(s, dungeonId);
+    if (target.stage > prevStage) {
+      target.lastGrowthWeek = s.week;
+      if (em && !dungeonOpen(s, em.id)) {
+        discover(s, em.id, def.name + "で魔力のうねりが強まり、湧出していた新ダンジョン「" + em.name + "」の存在が明らかになりました。", null, true, { emergent:true, territoryId:def.id });
+      }
+      zone.tension = Math.min(100, zone.tension + 8 + target.stage * 3);
+      recalcTerritory(zone);
+      const stInfo = dungeonGrowthStages[target.stage];
+      const msg = "「" + name + "」が成長し【" + stInfo.name + "】（現在" + info.floors + "層）になりました。" + stInfo.note;
+      addTerritoryReport(s, "growth", def.id, "ダンジョン成長の兆し（" + name + "）", msg);
+      recordMonsterEvent(s, "growth", name + "が成長（" + stInfo.short + "）", msg, { territoryId:def.id, dungeonId, stage:target.stage });
+    }
+    return { id:dungeonId, stage:target.stage, growthPoints:target.growthPoints, floors:info.floors, grew:target.stage > prevStage };
+  }
+  function triggerHyakkiYagyo(s, dungeonId) {
+    restoreTerritories(s);
+    restoreMonsterEvents(s);
+    const info = dungeonInfo(s, dungeonId);
+    check(info, "発生元のダンジョンが見つかりません。");
+    const em = s.monsterEvents.dungeons[dungeonId];
+    const def = Object.values(territoryDefs).find(z => z.id === em?.territoryId || z.dungeon === dungeonId) || territoryDefs.amberMines;
+    const zone = s.territories.zones[def.id];
+    const factionId = em?.factionId || zone.dominant;
+    const count = Math.max(7, 6 + Math.floor(info.floors / 2) + def.baseThreat);
+    const approach = startMonsterApproach(s, def.id, {
+      kind: "hyakki",
+      factionId,
+      dungeonId,
+      dungeonName: info.name,
+      totalSteps: 3,
+      count,
+      detected: true
+    });
+    // Overflow relieves peak dungeon pressure down to stage 1 so it does not loop immediately.
+    if (em) {
+      em.stage = 1;
+      em.growthPoints = 0;
+      em.floors = em.baseFloors + em.stage;
+      em.overflowedWeek = s.week;
+    } else {
+      const g = s.monsterEvents.growth[dungeonId] ??= { stage:0, growthPoints:0 };
+      g.stage = 1;
+      g.growthPoints = 0;
+      g.overflowedWeek = s.week;
+    }
+    s.monsterEvents.nextHyakkiWeek = s.week + 12 + Math.floor(Math.random() * 5);
+    return approach;
+  }
+  function scoutInspectMonsterEvents(s, territoryId, actorLabel) {
+    restoreMonsterEvents(s);
+    let found = false;
+    const def = territoryDefs[territoryId];
+    for (const app of s.monsterEvents.approaches) {
+      if (app.territoryId === territoryId && app.status === "approaching" && !app.detected) {
+        app.detected = true;
+        app.detectedWeek = s.week;
+        const left = Math.max(1, app.totalSteps - app.step);
+        addTerritoryReport(s, app.kind === "hyakki" ? "hyakki" : "approach", territoryId,
+          "接近中の脅威を早期発見（" + def.name + "）",
+          actorLabel + "が" + def.name + "から街へ向かう" + app.title + "を早期に察知しました（到達まで約" + left + "週）。今のうちに早期討伐依頼や迎撃隊で食い止められます！");
+        found = true;
+      }
+    }
+    for (const em of Object.values(s.monsterEvents.dungeons)) {
+      if (em.territoryId === territoryId && !em.collapsed && !dungeonOpen(s, em.id)) {
+        discover(s, em.id, actorLabel + "が" + def.name + "の偵察中に、新たに湧出したダンジョンを見つけました。", null, false, { emergent:true, territoryId });
+        addTerritoryReport(s, "spawn", territoryId, "湧出ダンジョンを発見（" + em.name + "）",
+          actorLabel + "が" + def.name + "で新ダンジョン「" + em.name + "」（" + em.floors + "層）を発見しました。");
+        found = true;
+      }
+    }
+    return found;
+  }
+  function onSubjugationSuccessForEvents(s, sub, actorLabel) {
+    restoreMonsterEvents(s);
+    const notes = [];
+    for (const app of s.monsterEvents.approaches) {
+      if (app.status !== "approaching" || app.territoryId !== sub.territoryId) continue;
+      if (app.kind === "horde") {
+        app.status = "intercepted";
+        app.resolvedWeek = s.week;
+        app.resolvedBy = actorLabel;
+        notes.push("街へ接近していた群れを到達前に食い止めました！");
+        recordMonsterEvent(s, "intercept", "接近脅威を早期討伐で阻止", actorLabel + "が" + app.title + "を到達前に撃退。", { territoryId:sub.territoryId, approachId:app.id });
+      } else if (app.kind === "hyakki") {
+        const cut = Math.min(app.count, 2);
+        app.count = Math.max(0, app.count - cut);
+        app.intercepts.push({ week:s.week, by:actorLabel, cut });
+        if (app.count <= 2) {
+          app.status = "intercepted";
+          app.resolvedWeek = s.week;
+          app.resolvedBy = actorLabel;
+          notes.push("弱体化していた百鬼夜行の残党を食い止めました！");
+        } else {
+          notes.push("接近中の百鬼夜行の先鋒（約" + cut + "体分）を削ぎました！");
+        }
+      }
+    }
+    // Suppressing territory monsters also slows nearby dungeon growth.
+    for (const em of Object.values(s.monsterEvents.dungeons)) {
+      if (em.territoryId === sub.territoryId && !em.collapsed && (em.stage > 0 || em.growthPoints > 0)) {
+        em.growthPoints = Math.max(0, em.growthPoints - 2);
+        if (em.stage > 0) {
+          em.stage = Math.max(0, em.stage - 1);
+          em.floors = em.baseFloors + em.stage;
+          notes.push("近隣の「" + em.name + "」の成長も一段階抑えられました。");
+        }
+      }
+    }
+    return notes.join(" ");
+  }
+  function onDungeonCleared(s, t, team) {
+    restoreMonsterEvents(s);
+    const id = t.dungeon;
+    const em = s.monsterEvents.dungeons[id];
+    const g = !em ? s.monsterEvents.growth[id] : null;
+    const target = em || g;
+    const def = Object.values(territoryDefs).find(z => z.id === em?.territoryId || z.dungeon === id);
+    if (em) em.clearedCount = (em.clearedCount || 0) + 1;
+    if (target && (target.stage > 0 || target.growthPoints > 0)) {
+      const prevStage = target.stage;
+      target.stage = Math.max(0, target.stage - 2);
+      target.growthPoints = 0;
+      if (em) em.floors = em.baseFloors + em.stage;
+      const dName = em ? em.name : dungeons[id].name;
+      const msg = team.partyProfile.name + "が「" + dName + "」を踏破し、ダンジョンの成長を鎮静化しました（段階" + prevStage + " → " + target.stage + "）。";
+      log(t, msg);
+      if (def) {
+        const zone = s.territories.zones[def.id];
+        zone.tension = Math.max(12, zone.tension - 20);
+        recalcTerritory(zone);
+        syncZoneObservation(zone, s.week);
+        addTerritoryReport(s, "growth", def.id, "ダンジョンの成長を抑制（" + dName + "）", msg);
+      }
+      if (prevStage >= 2) {
+        s.metrics[1] = boundedScore(s.metrics[1] + 4);
+        recordFeat(s, "dungeonSuppress", dName + "の成長を早期討伐で鎮静化");
+      }
+    }
+    // Clearing the source dungeon of an active Hyakki Yagyo cuts its reinforcements!
+    for (const app of s.monsterEvents.approaches) {
+      if (app.status === "approaching" && app.kind === "hyakki" && app.dungeonId === id) {
+        const cut = Math.min(app.count, 3);
+        app.count = Math.max(2, app.count - cut);
+        app.tierBonus = Math.max(0, (app.tierBonus || 0) - 1);
+        app.intercepts.push({ week:s.week, by:team.partyProfile.name + "（発生元踏破）", cut });
+        const msg = team.partyProfile.name + "が溢れ元のダンジョンを踏破したことで、接近中の百鬼夜行の勢力が大きく削がれました（推定残り" + app.count + "体）。";
+        log(t, msg);
+        addTerritoryReport(s, "hyakki", app.territoryId, "百鬼夜行の勢力を削減", msg);
+      }
+    }
+  }
+  function interceptApproachStatus(s, approachId, number) {
+    restoreMonsterEvents(s);
+    const app = s.monsterEvents.approaches.find(a => a.id === approachId);
+    const team = parties(s)[number - 1];
+    if (!app || app.status !== "approaching" || !app.detected) return "迎撃できる接近脅威がありません。";
+    if (!team || !team.party.length) return "編成済みの隊を選んでください。";
+    if (team.phase !== "prep" || team.pendingFormation) return "帰還・編成の完了待ちです。";
+    if (team.decisionWeek === s.week || team.leaveWeek === s.week) return "今週はすでに予定が入っています。";
+    if (s.endgame.hunt?.teams.includes(number)) return "合同討伐に参加予定です。";
+    if (s.raids.active || team.party.some(id => s.raids.warning?.assignments?.[id])) return "町の防衛中です。";
+    if (team.party.some(id => !available(s, person(s, id)) || awayMember(s, id) || currentHP(s, person(s, id)) <= 0))
+      return "療養・偵察・遠征中の隊員がいます。";
+    return "";
+  }
+  function interceptApproach(s, approachId, number) {
+    const issue = interceptApproachStatus(s, approachId, number);
+    check(!issue, issue);
+    const app = s.monsterEvents.approaches.find(a => a.id === approachId);
+    const team = parties(s)[number - 1];
+    const def = territoryDefs[app.territoryId];
+    const members = team.party.map(id => person(s, id));
+    const partyPower = members.reduce((sum, p) => {
+      const offense = Math.max(outfittedStat(s, p, "atk"), outfittedStat(s, p, "magic"), outfittedStat(s, p, "dex"));
+      const blade = s.wielder === p.id ? bladeMultiplier(s.weaponQuality) : 1;
+      return sum + Math.round((offense * blade + outfittedStat(s, p, "def") + p.skills.length * 4) * moraleMultiplier(p));
+    }, 0);
+    const threatPower = app.kind === "hyakki"
+      ? Math.round(55 + app.count * 12 + app.strength * 14)
+      : Math.round(32 + app.count * 8 + app.strength * 10);
+    const ratio = partyPower / Math.max(1, threatPower);
+    team.decisionWeek = s.week;
+    delete team.questOffer;
+    let repelled = false, cut = 0;
+    if (app.kind === "horde") {
+      if (ratio >= 0.72) {
+        repelled = true;
+        cut = app.count;
+        app.count = 0;
+      } else {
+        cut = Math.max(1, Math.min(app.count - 1, Math.round(app.count * ratio * 0.7)));
+        app.count = Math.max(1, app.count - cut);
+      }
+    } else {
+      // Hyakki Yagyo: strong parties can halt it outright; moderate parties shave off waves and reduce raid strength.
+      if (ratio >= 1.05) {
+        repelled = true;
+        cut = app.count;
+        app.count = 0;
+      } else {
+        cut = Math.max(1, Math.min(app.count, Math.round(1 + ratio * 4)));
+        app.count = Math.max(0, app.count - cut);
+        if (cut >= 3) app.tierBonus = Math.max(0, (app.tierBonus || 0) - 1);
+        if (app.count <= 2) {
+          repelled = true;
+          app.count = 0;
+        }
+      }
+    }
+    app.intercepts.push({ week:s.week, by:team.partyProfile.name, cut, repelled });
+    const zone = s.territories.zones[app.territoryId];
+    const xpGain = app.kind === "hyakki" ? (repelled ? 12 : 8) : (repelled ? 7 : 4);
+    for (const p of members) {
+      const maxHp = outfittedStat(s, p, "hp");
+      const lossRatio = repelled ? Math.max(0.12, Math.min(0.45, 0.35 / Math.max(0.5, ratio))) : 0.55;
+      p.missingHP = Math.min(maxHp - 1, p.missingHP + Math.max(1, Math.round(maxHp * lossRatio)));
+      p.spentMP = Math.min(maxMP(p), p.spentMP + Math.min(maxMP(p), app.kind === "hyakki" ? 6 : 4));
+      p.morale = boundedScore(p.morale + (repelled ? 6 : 1));
+      const hundredths = Math.round(xpGain * growthRate(p) * 100) + (p.xpRemainder || 0);
+      p.xp += Math.floor(hundredths / 100);
+      p.xpRemainder = hundredths % 100;
+      while (p.xp >= 20 * p.level ** 2) {
+        p.xp -= 20 * p.level ** 2; p.level++;
+        record(p, s.week, "Lv." + p.level + "に成長。能力ポイント＋2。");
+      }
+      record(p, s.week, app.title + "の迎撃に出撃し、" + (repelled ? "街への到達前に撃退。" : "敵勢力を" + cut + "体分削いだ。"),
+        { approachIntercept:true, hyakki:app.kind === "hyakki", questSuccess:true });
+    }
+    let summary = "";
+    if (repelled) {
+      app.status = "intercepted";
+      app.resolvedWeek = s.week;
+      app.resolvedBy = team.partyProfile.name;
+      zone.tension = Math.max(15, zone.tension - (app.kind === "hyakki" ? 30 : 28));
+      zone.dangerWeeks = 0;
+      recalcTerritory(zone);
+      syncZoneObservation(zone, s.week);
+      const oreGain = app.kind === "hyakki" ? 5 : 2;
+      const herbGain = app.kind === "hyakki" ? 3 : 1;
+      s.stock.ore += oreGain;
+      s.stock.herb += herbGain;
+      s.metrics[1] = boundedScore(s.metrics[1] + (app.kind === "hyakki" ? 8 : 4));
+      if (app.kind === "hyakki") {
+        s.milestones.unshift({ week:s.week, message:team.partyProfile.name + "が" + def.name + "方面で百鬼夜行を街の到達前に撃退！ ギルドの偉業として記す。" });
+        recordFeat(s, "hyakki", team.partyProfile.name + "が百鬼夜行を到達前に撃退");
+      } else {
+        recordFeat(s, "subjugation", team.partyProfile.name + "が接近する脅威を到達前に撃退");
+      }
+      checkGuildPromotion(s);
+      summary = team.partyProfile.name + "が" + app.title + "を迎え撃ち、街へ到達する前に完全撃退しました！（鉱石＋" + oreGain + "・薬草＋" + herbGain + "）";
+    } else {
+      summary = team.partyProfile.name + "が" + app.title + "に果敢に挑み、約" + cut + "体分の戦力を削ぎました（推定残り" + app.count + "体）。追撃または街の防衛で備えてください。";
+    }
+    addTerritoryReport(s, app.kind === "hyakki" ? "hyakki" : "approach", app.territoryId,
+      repelled ? "接近脅威を到達前に撃退！" : "迎撃隊が脅威の勢力を削減", summary);
+    recordMonsterEvent(s, "intercept", repelled ? "迎撃で撃退" : "迎撃で勢力削減", summary, { territoryId:app.territoryId, approachId:app.id, repelled, cut });
+    return { approach:app, repelled, cut, summary };
+  }
+  function advanceMonsterEvents(s) {
+    restoreTerritories(s);
+    restoreMonsterEvents(s);
+    const me = s.monsterEvents;
+    const stage = worldThreatStage(s);
+    const raidsAllowed = s.raids.nextWeek <= s.week + 20;
+
+    // 1. Advance active approaching threats (both normal hordes and Hyakki Yagyo).
+    for (const app of me.approaches) {
+      if (app.status !== "approaching") continue;
+      if (app.startedWeek < s.week) app.step = Math.min(app.totalSteps, app.step + 1);
+      // A frontier fort in this territory attempts to auto-repel or warns the main guild by letter.
+      if (s.forts?.sites?.[app.territoryId]) {
+        const engage = fortEngageApproach(s, app);
+        if (engage?.repelled || app.status !== "approaching") continue;
+      }
+      const def = territoryDefs[app.territoryId];
+      const zone = s.territories.zones[app.territoryId];
+      const remaining = Math.max(0, app.totalSteps - app.step);
+
+      // Unobserved approaches are spotted once they draw close to town.
+      if (!app.detected && app.step >= app.totalSteps - 1) {
+        app.detected = true;
+        app.detectedWeek = s.week;
+        zone.observedStatus = "danger";
+        zone.observedDominant = app.factionId;
+        zone.observedTension = Math.max(zone.tension, 75);
+        zone.observedWeek = s.week;
+        addTerritoryReport(s, app.kind === "hyakki" ? "hyakki" : "approach", app.territoryId,
+          "接近警報：" + def.name + "から魔物の群れ！",
+          def.name + "方面から" + app.title + "が街の近くまで迫っています（到達まで約" + Math.max(1, remaining) + "週）。急ぎ早期討伐か迎撃隊で対処してください！");
+      } else if (app.detected && remaining === 1 && app.startedWeek < s.week) {
+        addTerritoryReport(s, app.kind === "hyakki" ? "hyakki" : "approach", app.territoryId,
+          (app.kind === "hyakki" ? "百鬼夜行が目前に迫る！" : "魔物の群れが街道目前に接近"),
+          app.title + "（推定" + app.count + "体）が" + roadNames[app.road] + "の手前まで迫りました。来週にも街へ到達します！");
+      }
+
+      // Arrival -> converts into an existing raid event (or Hyakki Yagyo large raid)!
+      if (app.step >= app.totalSteps) {
+        if (!s.raids.active && !s.raids.warning) {
+          const observed = s.town.landmark === "observatory";
+          raidForecast(s, observed, {
+            territoryId: app.territoryId,
+            road: app.road,
+            factionId: app.factionId,
+            approachId: app.id,
+            hyakki: app.kind === "hyakki",
+            dungeonId: app.dungeonId,
+            dungeonName: app.dungeonName,
+            countOverride: app.count,
+            tierBonus: app.tierBonus || 0,
+            forceBoss: app.boss,
+            dueOverride: Math.round(weekMillis * (app.kind === "hyakki" ? 3 : 2) / 7)
+          });
+          app.status = "arrived";
+          app.resolvedWeek = s.week;
+          zone.tension = Math.max(40, zone.tension - 20);
+          zone.dangerWeeks = 0;
+          recalcTerritory(zone);
+          syncZoneObservation(zone, s.week);
+          const msg = app.kind === "hyakki"
+            ? "ついに" + app.title + "が" + roadNames[app.road] + "へ到達しました！ 町を挙げての大規模防衛戦に備えてください！"
+            : app.title + "が" + roadNames[app.road] + "へ到達し、街への襲撃が始まろうとしています！";
+          addTerritoryReport(s, app.kind === "hyakki" ? "hyakki" : "approach", app.territoryId,
+            app.kind === "hyakki" ? "百鬼夜行が街道に到達！" : "接近していた群れが襲撃へ！", msg);
+          recordMonsterEvent(s, app.kind === "hyakki" ? "hyakki" : "approach", "街道へ到達・襲撃化", msg, { territoryId:app.territoryId, approachId:app.id });
+        }
+      }
+    }
+
+    // Prune old resolved approaches so save data stays tidy.
+    if (me.approaches.length > 20) {
+      me.approaches = me.approaches.filter((a, i) => a.status === "approaching" || i < 12);
+    }
+
+    // Early-guild protection: do not spawn new world-level events automatically for fledgling guilds.
+    if (stage < 1) return;
+
+    // 2. Grow emergent dungeons (and occasionally active open dungeons) & check for Hyakki Yagyo overflow first (Stage >= 2/3).
+    const activeHyakki = me.approaches.filter(a => a.status === "approaching" && a.kind === "hyakki");
+    if (stage >= 2) {
+      const activeEmergent = Object.values(me.dungeons).filter(d => !d.collapsed);
+      if (activeEmergent.length < 2 && s.week >= me.nextSpawnWeek && Math.random() < 0.16) {
+        spawnEmergentDungeon(s);
+        me.nextSpawnWeek = s.week + 9 + Math.floor(Math.random() * 5);
+      }
+      for (const em of activeEmergent) {
+        if (em.spawnedWeek >= s.week) continue;
+        if (em.stage < 3) {
+          if (Math.random() < 0.45) growDungeon(s, em.id, 1);
+        } else if (stage >= 3 && raidsAllowed && !activeHyakki.length && s.week >= me.nextHyakkiWeek) {
+          em.growthPoints = (em.growthPoints || 0) + 1;
+          if (em.growthPoints >= 2) {
+            triggerHyakkiYagyo(s, em.id);
+            return;
+          }
+        }
+      }
+      // Modest growth on open scalable static dungeons whose territory is tense/dangerous.
+      for (const [id, d] of Object.entries(dungeons)) {
+        if (!d.lanes || !dungeonOpen(s, id)) continue;
+        const def = Object.values(territoryDefs).find(z => z.dungeon === id);
+        const zone = def && s.territories.zones[def.id];
+        if (!zone || zone.status === "coexist") continue;
+        const g = me.growth[id];
+        if (g && g.stage >= 3) {
+          if (stage >= 3 && raidsAllowed && !me.approaches.some(a => a.status === "approaching" && a.kind === "hyakki") && s.week >= me.nextHyakkiWeek) {
+            g.growthPoints = (g.growthPoints || 0) + 1;
+            if (g.growthPoints >= 3) {
+              triggerHyakkiYagyo(s, id);
+              return;
+            }
+          }
+        } else if (Math.random() < (zone.status === "danger" ? 0.22 : 0.10)) {
+          growDungeon(s, id, 1);
+        }
+      }
+    }
+
+    // 3. Occasionally start a new monster approach from a dangerous territory (Stage >= 1, modest frequency).
+    const activeHordes = me.approaches.filter(a => a.status === "approaching" && a.kind === "horde");
+    const anyHyakki = me.approaches.some(a => a.status === "approaching" && a.kind === "hyakki");
+    if (raidsAllowed && !activeHordes.length && !anyHyakki && s.week >= me.nextApproachWeek && s.week < s.raids.nextWeek) {
+      const candidates = Object.values(s.territories.zones)
+        .filter(z => z.status === "danger" && !activeSubjugationFor(s, z.id) && !activeApproachFor(s, z.id))
+        .sort((a, b) => b.tension - a.tension);
+      if (candidates.length && Math.random() < 0.25) {
+        startMonsterApproach(s, candidates[0].id);
+        me.nextApproachWeek = s.week + 6 + Math.floor(Math.random() * 4);
+      }
+    }
+  }
+  function monsterEventSummary(s) {
+    restoreMonsterEvents(s);
+    const me = s.monsterEvents;
+    const approaches = me.approaches.filter(a => a.status === "approaching" && a.detected).map(a => ({
+      ...a,
+      remainingWeeks: Math.max(0, a.totalSteps - a.step),
+      ratio: Math.min(1, a.step / Math.max(1, a.totalSteps))
+    }));
+    const emergentDungeons = Object.values(me.dungeons)
+      .filter(d => !d.collapsed && dungeonOpen(s, d.id))
+      .map(d => ({ ...d, stageInfo: dungeonGrowthStages[d.stage || 0] }));
+    const grownStaticDungeons = Object.entries(me.growth)
+      .filter(([id, g]) => g.stage > 0 && dungeonOpen(s, id) && Object.hasOwn(dungeons, id))
+      .map(([id, g]) => ({
+        id,
+        name: dungeons[id].name,
+        territoryId: Object.values(territoryDefs).find(z => z.dungeon === id)?.id || null,
+        floors: dungeonInfo(s, id).floors,
+        stage: g.stage,
+        stageInfo: dungeonGrowthStages[g.stage]
+      }));
+    return {
+      threatStage: worldThreatStage(s),
+      approaches,
+      emergentDungeons,
+      grownStaticDungeons
+    };
+  }
+  // === Frontier Forts: Construction, Garrison, Auto-Repel & Regional Stabilization ===
+  const fortLevels = [
+    null,
+    { level:1, name:"前哨砦",   maxGarrison:2, maxHP:100, structureBonus:14, stabilizeBonus:0, baseUpkeep:45, upgradeCost:1800, sprite:"watch" },
+    { level:2, name:"防衛砦",   maxGarrison:3, maxHP:140, structureBonus:26, stabilizeBonus:4, baseUpkeep:60, upgradeCost:2600, sprite:"bow" },
+    { level:3, name:"辺境要塞", maxGarrison:3, maxHP:180, structureBonus:40, stabilizeBonus:8, baseUpkeep:75, upgradeCost:0,    sprite:"magic" }
+  ];
+  // Fort coordinates sit on the town-facing approach of each outer territory,
+  // strictly outside the inner town frame and inside the 2786x1568 world canvas at all 16 angles.
+  const fortSites = {
+    mossWoods:    { id:"mossWoods",    name:"西森の前哨砦",   center:[-820, 415] },
+    lilyHollow:   { id:"lilyHollow",   name:"隠れ沢の守備砦", center:[-620, 770] },
+    amberMines:   { id:"amberMines",   name:"東岩山の監視砦", center:[2110, 390] },
+    calderaCrags: { id:"calderaCrags", name:"東峻嶺の防壁砦", center:[2020, 745] },
+    silverCanal:  { id:"silverCanal",  name:"下流谷の水門砦", center:[1490, 1075] },
+    starRuins:    { id:"starRuins",    name:"南丘陵の星見砦", center:[690, 1135] },
+    frostPeaks:   { id:"frostPeaks",   name:"北連峰の雪見砦", center:[1050, -320] },
+    eclipseRidge: { id:"eclipseRidge", name:"北西奥地の境砦", center:[-440, -250] }
+  };
+  function fortOfMember(s, personId) {
+    if (!personId || !s?.forts?.sites) return null;
+    for (const fort of Object.values(s.forts.sites)) {
+      if (fort?.garrison?.includes(personId)) return fort;
+    }
+    return null;
+  }
+  function isGarrisoned(s, personId) {
+    return !!fortOfMember(s, personId);
+  }
+  function restoreForts(s) {
+    s.forts ??= { sites:{}, reports:[], nextId:1 };
+    const f = s.forts;
+    f.sites ??= {};
+    f.reports ??= [];
+    f.nextId ??= 1;
+    const rosterIds = new Set((s.roster || []).map(p => p.id));
+    for (const [id, fort] of Object.entries(f.sites)) {
+      if (!Object.hasOwn(territoryDefs, id) || !fort) { delete f.sites[id]; continue; }
+      const lvl = Math.max(1, Math.min(fortLevels.length - 1, Number(fort.level) || 1));
+      const spec = fortLevels[lvl];
+      fort.territoryId = id;
+      fort.level = lvl;
+      fort.maxHP = spec.maxHP;
+      fort.hp = Math.max(0, Math.min(spec.maxHP, fort.hp ?? spec.maxHP));
+      fort.damaged = Boolean(fort.damaged || fort.hp <= 0);
+      fort.supplied = fort.supplied !== false;
+      fort.garrison = Array.isArray(fort.garrison)
+        ? [...new Set(fort.garrison.filter(pid => rosterIds.has(pid)))].slice(0, spec.maxGarrison)
+        : [];
+      fort.builtWeek ??= s.week;
+      fort.repelledCount ??= 0;
+      fort.stabilizedWeeks ??= 0;
+      fort.lastEvent ??= "";
+    }
+  }
+  function addFortReport(s, kind, territoryId, title, message, toMorningMail = false) {
+    restoreForts(s);
+    restoreTerritories(s);
+    const entry = { id:"frep-"+(s.forts.nextId++), week:s.week, kind, territoryId, title, message };
+    s.forts.reports.unshift(entry);
+    if (s.forts.reports.length > 36) s.forts.reports.length = 36;
+    addTerritoryReport(s, kind, territoryId, title, message);
+    if (toMorningMail) {
+      const site = fortSites[territoryId];
+      s.morningMail.unshift({ week:s.week, sender:site ? site.name : "辺境の砦", message });
+    }
+    return entry;
+  }
+  function fortBuildCost(territoryId) {
+    const def = territoryDefs[territoryId];
+    return 2400 + (def ? def.baseThreat : 1) * 500;
+  }
+  function fortBuildQuote(s, territoryId) {
+    restoreForts(s);
+    const def = territoryDefs[territoryId];
+    const cost = fortBuildCost(territoryId);
+    const levelSpec = fortLevels[1];
+    let reason = "";
+    if (!def) reason = "建設する生息域を選んでください。";
+    else if (s.forts.sites[territoryId]) reason = "この地域にはすでに砦が建っています。";
+    else if (s.town.repairs?.hall) reason = "ギルドホールの修理中は砦を建設できません。";
+    else if (s.raids.active) reason = "襲撃の迎撃中は砦を建設できません。";
+    else if (guildGold(s) < cost) reason = "建設費（" + cost + "G）がギルド金庫に足りません。";
+    return { territoryId, name:fortSites[territoryId]?.name || (def?.name + "の砦"), cost, levelSpec, upkeep:levelSpec.baseUpkeep, reason };
+  }
+  function buildFort(s, territoryId) {
+    restoreTerritories(s);
+    restoreForts(s);
+    const quote = fortBuildQuote(s, territoryId);
+    check(!quote.reason, quote.reason);
+    const def = territoryDefs[territoryId];
+    const spec = fortLevels[1];
+    s.gold -= quote.cost;
+    const fort = {
+      territoryId,
+      level: 1,
+      hp: spec.maxHP,
+      maxHP: spec.maxHP,
+      damaged: false,
+      supplied: true,
+      garrison: [],
+      builtWeek: s.week,
+      repelledCount: 0,
+      stabilizedWeeks: 0,
+      lastEvent: "砦を建設しました。冒険者を配置すると自動撃退と周辺安定化が始まります。"
+    };
+    s.forts.sites[territoryId] = fort;
+    const zone = s.territories.zones[territoryId];
+    if (zone) syncZoneObservation(zone, s.week);
+    addFortReport(s, "fort", territoryId, "辺境に砦を建設（" + def.name + "）",
+      def.name + "に「" + fortSites[territoryId].name + "」（" + spec.name + "・建設費" + quote.cost + "G）を建設しました。所属冒険者を配置すると周辺の守りと安定化を担います。");
+    recordFeat(s, "fortBuilt", def.name + "に" + fortSites[territoryId].name + "を建設");
+    checkGuildPromotion(s);
+    return fort;
+  }
+  function fortUpgradeQuote(s, territoryId) {
+    restoreForts(s);
+    const fort = s.forts.sites[territoryId];
+    if (!fort) return { cost:0, nextSpec:null, reason:"砦が建っていません。" };
+    const spec = fortLevels[fort.level];
+    const nextSpec = fortLevels[fort.level + 1] || null;
+    let reason = "";
+    if (!nextSpec) reason = "最大段階の要塞です。";
+    else if (fort.damaged) reason = "損壊した砦は先に修理してください。";
+    else if (s.raids.active) reason = "襲撃の迎撃中は増築できません。";
+    else if (guildGold(s) < spec.upgradeCost) reason = "増築費（" + spec.upgradeCost + "G）が足りません。";
+    return { cost:spec.upgradeCost, nextSpec, reason };
+  }
+  function upgradeFort(s, territoryId) {
+    const q = fortUpgradeQuote(s, territoryId);
+    check(!q.reason, q.reason);
+    const fort = s.forts.sites[territoryId];
+    const prevMax = fort.maxHP;
+    s.gold -= q.cost;
+    fort.level = q.nextSpec.level;
+    fort.maxHP = q.nextSpec.maxHP;
+    fort.hp = Math.min(fort.maxHP, fort.hp + (fort.maxHP - prevMax));
+    fort.lastEvent = q.nextSpec.name + "（Lv." + fort.level + "）へ増築しました。";
+    addFortReport(s, "fort", territoryId, "砦を増築（" + territoryDefs[territoryId].name + "）",
+      fortSites[territoryId].name + "を" + q.nextSpec.name + "（Lv." + fort.level + "・配置枠" + q.nextSpec.maxGarrison + "人・耐久" + fort.maxHP + "）へ増築しました。");
+    return fort;
+  }
+  function fortRepairQuote(s, territoryId) {
+    restoreForts(s);
+    const fort = s.forts.sites[territoryId];
+    if (!fort) return { cost:0, missing:0, reason:"砦が建っていません。" };
+    const missing = Math.max(0, fort.maxHP - fort.hp);
+    const cost = missing || fort.damaged ? Math.max(120, Math.round(missing * 6)) : 0;
+    let reason = "";
+    if (!missing && !fort.damaged) reason = "修理は不要です。";
+    else if (s.raids.active) reason = "襲撃の迎撃中は修理できません。";
+    else if (guildGold(s) < cost) reason = "修理費（" + cost + "G）が足りません。";
+    return { cost, missing, reason };
+  }
+  function repairFort(s, territoryId) {
+    const q = fortRepairQuote(s, territoryId);
+    check(!q.reason, q.reason);
+    const fort = s.forts.sites[territoryId];
+    s.gold -= q.cost;
+    fort.hp = fort.maxHP;
+    fort.damaged = false;
+    fort.lastEvent = "修理を完了し、守備機能を回復しました。";
+    addFortReport(s, "fort", territoryId, "砦の修理を完了（" + territoryDefs[territoryId].name + "）",
+      fortSites[territoryId].name + "を" + q.cost + "Gで修理し、耐久を" + fort.maxHP + "へ完全復旧しました。");
+    return fort;
+  }
+  function dismantleFort(s, territoryId) {
+    restoreForts(s);
+    const fort = s.forts.sites[territoryId];
+    check(fort, "解体する砦が見つかりません。");
+    check(!s.raids.active, "襲撃の迎撃中は砦を解体できません。");
+    for (const pid of [...fort.garrison]) recallFromFort(s, territoryId, pid);
+    const refund = Math.round(fortBuildCost(territoryId) * 0.3);
+    s.gold += refund;
+    delete s.forts.sites[territoryId];
+    addFortReport(s, "fort", territoryId, "砦を解体（" + territoryDefs[territoryId].name + "）",
+      fortSites[territoryId].name + "を解体し、資材回収で" + refund + "Gを金庫に戻しました。");
+    return { refund };
+  }
+  function fortAssignCandidates(s, territoryId) {
+    restoreForts(s);
+    const fort = s.forts.sites[territoryId];
+    if (!fort) return [];
+    return s.roster
+      .filter(p => available(s, p) && !awayMember(s, p.id) && currentHP(s, p) > 0 && !s.raids.warning?.assignments?.[p.id])
+      .map(p => {
+        const offense = Math.max(outfittedStat(s, p, "atk"), outfittedStat(s, p, "magic"), outfittedStat(s, p, "dex"));
+        const power = Math.round((offense + outfittedStat(s, p, "def") + p.skills.length * 3 + p.level * 2) * moraleMultiplier(p));
+        return { id:p.id, name:p.name, job:jobName(p.job, p.sex), level:p.level, rank:p.rank, power };
+      })
+      .sort((a, b) => b.power - a.power);
+  }
+  function assignToFort(s, territoryId, personId) {
+    restoreTerritories(s);
+    restoreForts(s);
+    const fort = s.forts.sites[territoryId];
+    check(fort, "先にこの生息域へ砦を建設してください。");
+    check(!s.raids.active, "襲撃の迎撃中は配置を変更できません。");
+    check(!s.town.repairs?.hall, "ギルドホールの修理中は配置を変更できません。");
+    const spec = fortLevels[fort.level];
+    check(fort.garrison.length < spec.maxGarrison, "この砦の配置枠（最大" + spec.maxGarrison + "人）がいっぱいです。");
+    const p = person(s, personId);
+    check(p && available(s, p) && !awayMember(s, p.id) && currentHP(s, p) > 0, "町にいる活動可能な所属冒険者を選んでください。");
+    check(!s.raids.warning?.assignments?.[p.id], "町の守備配置中の冒険者は砦へ送れません。");
+    // Remove from any prep-phase party formation since the adventurer is leaving town for the fort.
+    for (const team of parties(s)) {
+      if (team.phase === "prep" && team.party.includes(p.id)) {
+        team.party = team.party.filter(id => id !== p.id);
+        if (team.leader === p.id) team.leader = team.party[0] || null;
+        delete team.questOffer;
+        const num = partyNumber(s, team);
+        for (const item of s.equipment) if (item.owner === num && item.wearer === p.id) item.wearer = null;
+        if (s.weaponOwner === num && s.wielder === p.id) s.wielder = null;
+      }
+      if (team.pendingFormation?.party.includes(p.id)) {
+        team.pendingFormation.party = team.pendingFormation.party.filter(id => id !== p.id);
+        if (team.pendingFormation.leader === p.id) team.pendingFormation.leader = team.pendingFormation.party[0];
+        if (!team.pendingFormation.party.length) delete team.pendingFormation;
+      }
+    }
+    fort.garrison.push(p.id);
+    fort.lastEvent = p.name + "が砦の守り手として着任しました。";
+    const def = territoryDefs[territoryId];
+    const zone = s.territories.zones[territoryId];
+    if (zone) syncZoneObservation(zone, s.week);
+    record(p, s.week, fortSites[territoryId].name + "（" + def.name + "）の守り手として配置された。", { fortAssign:true, territoryId });
+    addFortReport(s, "fort", territoryId, "砦へ冒険者を配置（" + def.name + "）",
+      p.name + "が" + fortSites[territoryId].name + "へ赴任しました（現在 " + fort.garrison.length + "/" + spec.maxGarrison + "人）。配置中は街を離れて周辺の守りと安定化を担います。");
+    return fort;
+  }
+  function recallFromFort(s, territoryId, personId) {
+    restoreForts(s);
+    const fort = s.forts.sites[territoryId];
+    check(fort && fort.garrison.includes(personId), "その砦に配置中の冒険者を選んでください。");
+    const p = person(s, personId);
+    fort.garrison = fort.garrison.filter(id => id !== personId);
+    const def = territoryDefs[territoryId];
+    fort.lastEvent = (p ? p.name : "隊員") + "が街へ帰還しました。" + (fort.garrison.length ? "" : "（現在無人・安定化は停止中）");
+    if (p) {
+      record(p, s.week, fortSites[territoryId].name + "の配置を解かれ、街へ帰還した。", { fortRecall:true, territoryId });
+      addFortReport(s, "fort", territoryId, "砦の配置を解除（" + def.name + "）",
+        p.name + "を" + fortSites[territoryId].name + "から街へ呼び戻しました。" + (fort.garrison.length ? "残り配置 " + fort.garrison.length + "人。" : "砦は無人となり、周辺の安定化は止まります。"));
+      if (p.awaitingLastReturn) endLifespan(s, p);
+    }
+    applyReadyFormations(s);
+    return fort;
+  }
+  function fortUpkeep(s, territoryId) {
+    restoreForts(s);
+    const fort = s.forts.sites[territoryId];
+    if (!fort) return { gold:0, food:0, baseGold:0, garrisonGold:0 };
+    const spec = fortLevels[fort.level];
+    const manned = fort.garrison.length > 0;
+    const baseGold = manned ? spec.baseUpkeep : Math.round(spec.baseUpkeep * 0.5);
+    const garrisonGold = fort.garrison.length * 10;
+    return {
+      gold: baseGold + garrisonGold,
+      food: fort.garrison.length,
+      baseGold,
+      garrisonGold
+    };
+  }
+  function fortPower(s, territoryId) {
+    restoreForts(s);
+    const fort = s.forts.sites[territoryId];
+    if (!fort) return { power:0, garrisonPower:0, structureBonus:0, operational:false, supplyFactor:1, conditionFactor:1, capacity:0 };
+    const spec = fortLevels[fort.level];
+    const members = fort.garrison.map(id => person(s, id)).filter(Boolean);
+    const garrisonPower = members.reduce((sum, p) => {
+      const offense = Math.max(outfittedStat(s, p, "atk"), outfittedStat(s, p, "magic"), outfittedStat(s, p, "dex"));
+      const blade = s.wielder === p.id ? bladeMultiplier(s.weaponQuality) : 1;
+      const hpFactor = currentHP(s, p) < outfittedStat(s, p, "hp") * 0.35 ? 0.7 : 1;
+      return sum + Math.round((offense * blade + outfittedStat(s, p, "def") + p.skills.length * 3 + p.level * 2) * moraleMultiplier(p) * hpFactor);
+    }, 0);
+    const operational = members.length > 0 && !fort.damaged;
+    const supplyFactor = fort.supplied ? 1 : 0.65;
+    const conditionFactor = fort.damaged ? 0.25 : (fort.hp / Math.max(1, fort.maxHP) >= 0.4 ? 1 : 0.7);
+    const structureBonus = members.length > 0 ? spec.structureBonus : 0;
+    const power = operational ? Math.round((garrisonPower + structureBonus) * supplyFactor * conditionFactor) : 0;
+    return { power, garrisonPower, structureBonus, operational, supplyFactor, conditionFactor, capacity:spec.maxGarrison };
+  }
+  function fortSnapshot(s, territoryId) {
+    restoreForts(s);
+    const fort = s.forts.sites[territoryId];
+    if (!fort) return null;
+    const spec = fortLevels[fort.level];
+    const powerInfo = fortPower(s, territoryId);
+    const upkeep = fortUpkeep(s, territoryId);
+    const repair = fortRepairQuote(s, territoryId);
+    const upgrade = fortUpgradeQuote(s, territoryId);
+    const members = fort.garrison.map(id => person(s, id)).filter(Boolean);
+    return {
+      ...fort,
+      siteName: fortSites[territoryId].name,
+      levelName: spec.name,
+      sprite: spec.sprite,
+      maxGarrison: spec.maxGarrison,
+      members,
+      ...powerInfo,
+      upkeep,
+      repair,
+      upgrade
+    };
+  }
+  function fortSummary(s) {
+    restoreForts(s);
+    const list = Object.keys(s.forts.sites).map(id => fortSnapshot(s, id)).filter(Boolean);
+    const totalGoldUpkeep = list.reduce((sum, f) => sum + f.upkeep.gold, 0);
+    const totalFoodUpkeep = list.reduce((sum, f) => sum + f.upkeep.food, 0);
+    const garrisonCount = list.reduce((sum, f) => sum + f.garrison.length, 0);
+    return { list, count:list.length, totalGoldUpkeep, totalFoodUpkeep, garrisonCount };
+  }
+  function fortEngageApproach(s, app) {
+    restoreTerritories(s);
+    restoreMonsterEvents(s);
+    restoreForts(s);
+    const fort = s.forts.sites[app.territoryId];
+    if (!fort || app.status !== "approaching") return null;
+    const def = territoryDefs[app.territoryId];
+    const siteName = fortSites[app.territoryId].name;
+    const zone = s.territories.zones[app.territoryId];
+    // Unmanned fort: cannot repel, takes raid wear if monsters pass through.
+    if (!fort.garrison.length || fort.damaged) {
+      if (!app.fortEngaged && !fort.damaged) {
+        app.fortEngaged = true;
+        const dmg = app.kind === "hyakki" ? 38 : 20;
+        fort.hp = Math.max(0, fort.hp - dmg);
+        if (fort.hp === 0) fort.damaged = true;
+        fort.lastEvent = "無人の砦が" + app.title + "に荒らされました。";
+        addFortReport(s, "fort-attack", app.territoryId, "無人の砦が被害（" + def.name + "）",
+          "守り手不在の" + siteName + "が" + app.title + "に襲われ、耐久が" + fort.hp + "/" + fort.maxHP + "まで低下しました" + (fort.damaged ? "（損壊・要修理）" : "") + "。", true);
+      }
+      return { handled:false, repelled:false, damaged:fort.damaged };
+    }
+    // Manned, operational fort always spots approaches in its region!
+    if (!app.detected) {
+      app.detected = true;
+      app.detectedWeek = s.week;
+      if (zone) syncZoneObservation(zone, s.week);
+    }
+    if (app.fortEngaged) return { handled:false, repelled:false, damaged:fort.damaged };
+    app.fortEngaged = true;
+
+    const fp = fortPower(s, app.territoryId);
+    const threat = app.kind === "hyakki"
+      ? Math.round(55 + app.count * 12 + app.strength * 14)
+      : Math.round(32 + app.count * 8 + app.strength * 10);
+    const members = fort.garrison.map(id => person(s, id)).filter(Boolean);
+    const memberNames = members.map(p => p.name).join("・");
+    const faction = monsterFactions[app.factionId] || monsterFactions[zone.dominant] || monsterFactions.orc;
+
+    // Manageable horde: garrison automatically repels it!
+    if (app.kind === "horde" && fp.power >= threat * 0.85) {
+      app.status = "intercepted";
+      app.resolvedWeek = s.week;
+      app.resolvedBy = siteName + "（" + memberNames + "）";
+      app.intercepts.push({ week:s.week, by:siteName, cut:app.count, repelled:true, fort:true });
+      app.count = 0;
+
+      const wear = Math.max(6, Math.min(20, Math.round(6 + threat / 15)));
+      fort.hp = Math.max(fort.hp > 15 ? 10 : 0, fort.hp - wear);
+      if (fort.hp === 0) fort.damaged = true;
+      fort.repelledCount = (fort.repelledCount || 0) + 1;
+      fort.lastEvent = app.title + "を自動撃退しました。";
+
+      const xpGain = 5 + def.baseThreat * 2;
+      for (const p of members) {
+        const maxHp = outfittedStat(s, p, "hp");
+        const lossRatio = Math.max(0.08, Math.min(0.28, threat / Math.max(1, fp.power * 3.5)));
+        p.missingHP = Math.min(maxHp - 1, p.missingHP + Math.max(1, Math.round(maxHp * lossRatio)));
+        p.spentMP = Math.min(maxMP(p), p.spentMP + Math.min(maxMP(p), 3));
+        p.morale = boundedScore(p.morale + 4);
+        const hundredths = Math.round(xpGain * growthRate(p) * 100) + (p.xpRemainder || 0);
+        p.xp += Math.floor(hundredths / 100);
+        p.xpRemainder = hundredths % 100;
+        while (p.xp >= 20 * p.level ** 2) {
+          p.xp -= 20 * p.level ** 2; p.level++;
+          record(p, s.week, "砦の防衛戦でLv." + p.level + "に成長。能力ポイント＋2。");
+        }
+        record(p, s.week, siteName + "で" + app.title + "を自動撃退した。", { fortDefense:true, questSuccess:true });
+      }
+      if (zone) {
+        zone.tension = Math.max(10, zone.tension - 24);
+        zone.dangerWeeks = 0;
+        if (zone.factions[faction.id] != null) zone.factions[faction.id] = Math.max(12, zone.factions[faction.id] - 18);
+        recalcTerritory(zone);
+        syncZoneObservation(zone, s.week);
+      }
+      const lootItem = faction.loot || "ore";
+      s.stock[lootItem] += 1;
+      s.metrics[1] = boundedScore(s.metrics[1] + 2);
+      recordFeat(s, "fortRepel", siteName + "の守備隊が" + app.title + "を自動撃退");
+      checkGuildPromotion(s);
+      const msg = siteName + "に配置中の" + memberNames + "が、" + app.title + "を街に届く前に自動で撃退しました！（" + items[lootItem].name + "＋1・砦耐久 " + fort.hp + "/" + fort.maxHP + "）";
+      addFortReport(s, "fort-repel", app.territoryId, "砦が接近する脅威を自動撃退（" + def.name + "）", msg);
+      recordMonsterEvent(s, "intercept", "砦の自動撃退", msg, { territoryId:app.territoryId, approachId:app.id, fort:true, repelled:true });
+      return { handled:true, repelled:true, damaged:fort.damaged };
+    }
+
+    // Overwhelming threat (Hyakki Yagyo or too-strong horde): cannot stop automatically -> delay + fort damage + urgent letter!
+    const ratio = fp.power / Math.max(1, threat);
+    const cut = app.kind === "hyakki"
+      ? (fp.power >= 55 ? Math.min(2, Math.max(1, app.count - 2)) : 1)
+      : Math.max(1, Math.min(app.count - 1, Math.round(app.count * ratio * 0.35)));
+    app.count = Math.max(app.kind === "hyakki" ? 2 : 1, app.count - cut);
+    app.intercepts.push({ week:s.week, by:siteName + "（足止め）", cut, repelled:false, fort:true });
+
+    const dmg = app.kind === "hyakki"
+      ? Math.max(36, Math.round(64 - fp.power * 0.14))
+      : Math.max(22, Math.round(44 - fp.power * 0.12));
+    fort.hp = Math.max(0, fort.hp - dmg);
+    if (fort.hp === 0) fort.damaged = true;
+    fort.lastEvent = app.title + "は手に余り、伝書で本隊へ援軍・判断を仰ぎました。";
+
+    for (const p of members) {
+      const maxHp = outfittedStat(s, p, "hp");
+      const lossRatio = app.kind === "hyakki" ? 0.5 : 0.38;
+      p.missingHP = Math.min(maxHp - 1, p.missingHP + Math.max(2, Math.round(maxHp * lossRatio)));
+      p.spentMP = Math.min(maxMP(p), p.spentMP + Math.min(maxMP(p), 5));
+      p.morale = boundedScore(p.morale - 3);
+      const hundredths = Math.round(6 * growthRate(p) * 100) + (p.xpRemainder || 0);
+      p.xp += Math.floor(hundredths / 100);
+      p.xpRemainder = hundredths % 100;
+      while (p.xp >= 20 * p.level ** 2) {
+        p.xp -= 20 * p.level ** 2; p.level++;
+        record(p, s.week, "激しい砦防衛でLv." + p.level + "に成長。能力ポイント＋2。");
+      }
+      record(p, s.week, siteName + "で" + app.title + "を食い止めようとしたが手に余り、本隊へ急報を送った。", { fortDefense:true, questSuccess:false });
+    }
+    const left = Math.max(1, app.totalSteps - app.step);
+    const dmgNote = fort.damaged
+      ? "砦は大きく損壊し（耐久 0/" + fort.maxHP + "）、修理が必要です。"
+      : "砦も被害を受け耐久は残り " + fort.hp + "/" + fort.maxHP + " です。";
+    const msg = "【砦からの伝書】" + siteName + "（" + memberNames + "）より急報：「" + app.title + "（先鋒" + cut + "体分は削いだものの残り推定" + app.count + "体）は砦の守備だけでは止めきれません！ " +
+      dmgNote + " 到達まで約" + left + "週、本隊の迎撃派遣か街の防衛をご判断ください！」";
+    addFortReport(s, "fort-sos", app.territoryId, "砦から急報：手に余る脅威（" + def.name + "）", msg, true);
+    recordMonsterEvent(s, "fort-sos", "砦から急報・本隊へ判断要請", msg, { territoryId:app.territoryId, approachId:app.id, fort:true, cut, damaged:fort.damaged });
+    return { handled:true, repelled:false, cut, damaged:fort.damaged };
+  }
+  function advanceForts(s) {
+    restoreTerritories(s);
+    restoreMonsterEvents(s);
+    restoreForts(s);
+    for (const [id, fort] of Object.entries(s.forts.sites)) {
+      const def = territoryDefs[id];
+      const zone = s.territories.zones[id];
+      const spec = fortLevels[fort.level];
+      const siteName = fortSites[id].name;
+
+      // 1. Weekly upkeep & supply logistics (gold + town food).
+      const upkeep = fortUpkeep(s, id);
+      const foodUsed = Math.min(s.town.food, upkeep.food);
+      const shortFood = upkeep.food - foodUsed;
+      const totalGold = upkeep.gold + shortFood * 15;
+      if (guildGold(s) >= totalGold) {
+        s.town.food -= foodUsed;
+        s.gold -= totalGold;
+        fort.supplied = true;
+      } else {
+        s.town.food -= foodUsed;
+        fort.supplied = false;
+        for (const pid of fort.garrison) {
+          const p = person(s, pid);
+          if (p) p.morale = boundedScore(p.morale - 4);
+        }
+        fort.lastEvent = "維持費・補給が不足し、守備隊の士気と働きが落ちています。";
+        addFortReport(s, "fort-supply", id, "砦の補給不足（" + def.name + "）",
+          siteName + "の維持費・補給（必要" + totalGold + "G" + (foodUsed ? "・食料" + foodUsed : "") + "）が不足しました。金庫と食料を整えるまで守備力が低下します。", true);
+      }
+
+      // 2. Unmanned fort: stabilization stops; monsters may damage an empty fort in a dangerous zone.
+      if (!fort.garrison.length) {
+        if (!fort.damaged && zone.tension >= 65) {
+          const dmg = 10 + def.baseThreat * 3;
+          fort.hp = Math.max(0, fort.hp - dmg);
+          if (fort.hp === 0) fort.damaged = true;
+          fort.lastEvent = "無人の砦が周辺の魔物に荒らされ、耐久が低下しました。";
+          addFortReport(s, "fort-attack", id, "無人の砦が襲撃を受ける（" + def.name + "）",
+            "守り手のいない" + siteName + "が" + def.name + "の魔物に襲われました（耐久 " + fort.hp + "/" + fort.maxHP + (fort.damaged ? "・損壊" : "") + "）。", fort.damaged);
+        }
+        continue;
+      }
+
+      // 3. Garrison field rest & patrol XP when supplied.
+      const members = fort.garrison.map(pid => person(s, pid)).filter(Boolean);
+      if (fort.supplied && !fort.damaged) {
+        for (const p of members) {
+          p.missingHP = Math.max(0, p.missingHP - Math.ceil(outfittedStat(s, p, "hp") * 0.2));
+          p.spentMP = Math.max(0, p.spentMP - Math.ceil(maxMP(p) * 0.2));
+          const hundredths = Math.round(2 * growthRate(p) * 100) + (p.xpRemainder || 0);
+          p.xp += Math.floor(hundredths / 100);
+          p.xpRemainder = hundredths % 100;
+          while (p.xp >= 20 * p.level ** 2) {
+            p.xp -= 20 * p.level ** 2; p.level++;
+            record(p, s.week, siteName + "の守備任務でLv." + p.level + "に成長。能力ポイント＋2。");
+          }
+        }
+      }
+
+      // Damaged fort cannot stabilize until repaired.
+      if (fort.damaged) continue;
+
+      // 4. Regional stabilization & local monster clearance!
+      const fp = fortPower(s, id);
+      const supplyFactor = fort.supplied ? 1 : 0.65;
+      const prevStatus = zone.status;
+      const domPowerBefore = zone.factions[zone.dominant] || 0;
+
+      // Local counter-attack risk if dominant faction is extremely aggressive/dangerous and garrison is thin.
+      if (zone.status === "danger" && domPowerBefore >= 75 && fp.power < 42 + def.baseThreat * 14) {
+        const dmg = Math.max(14, Math.min(34, Math.round(26 + def.baseThreat * 4 - fp.power * 0.12)));
+        fort.hp = Math.max(0, fort.hp - dmg);
+        if (fort.hp === 0) fort.damaged = true;
+        for (const p of members) {
+          const maxHp = outfittedStat(s, p, "hp");
+          p.missingHP = Math.min(maxHp - 1, p.missingHP + Math.max(1, Math.round(maxHp * 0.22)));
+        }
+        fort.lastEvent = "危険な魔物の反撃を受け、砦が被害を受けました。";
+        addFortReport(s, "fort-attack", id, "砦が魔物の襲撃を受ける（" + def.name + "）",
+          def.name + "の" + monsterFactions[zone.dominant].name + "が" + siteName + "へ襲来し、耐久が" + fort.hp + "/" + fort.maxHP + "に低下しました" +
+          (fort.damaged ? "（損壊・要修理）" : "。守備の増員や修理をご検討ください") + "。", fort.damaged);
+        if (fort.damaged) continue;
+      }
+
+      const tensionDrop = Math.round((10 + Math.min(14, fp.power / 12) + spec.stabilizeBonus) * supplyFactor);
+      const powerTrim = Math.round((7 + Math.min(11, fp.power / 15)) * supplyFactor);
+      for (const [fid, val] of Object.entries(zone.factions)) {
+        if (fid === zone.dominant || val >= 45) {
+          zone.factions[fid] = Math.max(14, val - powerTrim);
+        }
+      }
+      zone.tension = Math.max(6, zone.tension - tensionDrop);
+      zone.dangerWeeks = Math.max(0, (zone.dangerWeeks || 0) - 1);
+      recalcTerritory(zone);
+      syncZoneObservation(zone, s.week);
+
+      // Gentle patrol wear when clearing active tense/dangerous zones.
+      if (prevStatus !== "coexist") {
+        const patrolWear = prevStatus === "danger" ? 5 : 2;
+        fort.hp = Math.max(10, fort.hp - patrolWear);
+      }
+
+      // Gently slow early-stage dungeon growth in the stabilized territory.
+      for (const em of Object.values(s.monsterEvents.dungeons)) {
+        if (em.territoryId === id && !em.collapsed && em.stage <= 1 && em.growthPoints > 0) {
+          em.growthPoints = Math.max(0, em.growthPoints - 1);
+        }
+      }
+
+      // Stabilizing ripple into neighboring territories.
+      const neighborDrop = Math.max(3, Math.round((4 + fort.level) * supplyFactor));
+      for (const nid of def.neighbors) {
+        const nz = s.territories.zones[nid];
+        if (!nz) continue;
+        nz.tension = Math.max(10, nz.tension - neighborDrop);
+        for (const [fid, val] of Object.entries(nz.factions)) {
+          if (val >= 62) nz.factions[fid] = Math.max(16, val - 4);
+        }
+        recalcTerritory(nz);
+      }
+
+      fort.stabilizedWeeks = (fort.stabilizedWeeks || 0) + 1;
+      if (prevStatus !== "coexist" && zone.status === "coexist") {
+        fort.lastEvent = "周辺の危険な魔物を排除し、生息域が安定化しました！";
+        addFortReport(s, "fort-stabilize", id, "砦の働きで周辺が安定化（" + def.name + "）",
+          siteName + "の守備隊が危険な魔物を排除し、" + def.name + "の勢力が安定（共存・緊張" + zone.tension + "）へ落ち着きました。");
+      }
+    }
+  }
+  // === Character Events (Interactions, Personal Episodes, Unique Stories & Choices) ===
+  const characterEventRates = {
+    quiet: { name:"控えめ（標準）", cooldown:2, chance:0.45, maxDry:4 },
+    often: { name:"多め", cooldown:1, chance:0.75, maxDry:2 },
+    off:   { name:"オフ", cooldown:999, chance:0, maxDry:999 }
+  };
+  const characterEventKinds = {
+    interaction:  { name:"町の交流", tag:"交流" },
+    personal:     { name:"個人エピソード", tag:"個人" },
+    unique_visit: { name:"特別な来訪の物語", tag:"来訪" },
+    unique_story: { name:"固有エピソード", tag:"固有" }
+  };
+  const safeJobName = p => (p?.job && jobs[p.job]) ? jobName(p.job, p.sex) : "冒険者";
+  const safeSpeciesName = p => (p?.species && species[p.species]) ? species[p.species].name : "冒険者";
+  const safeTraitName = p => traits[p?.trait] || "慎重";
+  function eventVoiceLine(person, template, vars = {}) {
+    const tags = {
+      マ: person?.master || "マスター",
+      私: person?.pronoun || "私",
+      仲間: vars.friend || "",
+      断: person?.ending || tones[person?.tone] || tones.normal,
+      名: person ? familiarName(person) : "",
+      子: vars.child || "",
+      技: vars.skill || "",
+      職: safeJobName(person),
+      迷宮: vars.dungeon || ""
+    };
+    return template.replace(/\{(マ|私|仲間|断|名|子|技|職|迷宮)\}/gu, (_, tag) => tags[tag]);
+  }
+  const traitPick = (p, map) => map[p.trait] || map.careful || Object.values(map)[0];
+  function eventPerson(s, id) {
+    if (!id) return null;
+    return knownPerson(s, id) || s.registry.find(p => p.id === id) || s.children.find(p => p.id === id) || null;
+  }
+  function inTownRoster(s) {
+    return s.roster.filter(p => !awayMember(s, p.id) && !isGarrisoned(s, p.id) && !p.departure);
+  }
+  function inTownRetired(s) {
+    return s.alumni.filter(p => p.departure?.kind === "retired" && p.age < raceOf(p).lifespan);
+  }
+  function restoreCharacterEvents(s) {
+    const ce = s.characterEvents ??= {};
+    if (!Object.hasOwn(characterEventRates, ce.rate)) ce.rate = "quiet";
+    if (!ce.active || typeof ce.active !== "object") ce.active = null;
+    if (!Array.isArray(ce.queue)) ce.queue = [];
+    if (!Array.isArray(ce.history)) ce.history = [];
+    if (!ce.seen || typeof ce.seen !== "object") ce.seen = {};
+    if (!Array.isArray(ce.rumors)) ce.rumors = [];
+    if (!ce.visitBonus || typeof ce.visitBonus !== "object") ce.visitBonus = {};
+    ce.lastWeek = Number.isInteger(ce.lastWeek) ? ce.lastWeek : 0;
+    ce.nextId = Number.isInteger(ce.nextId) && ce.nextId > 0 ? ce.nextId : (ce.history.length + ce.queue.length + (ce.active ? 1 : 0) + 1);
+  }
+  function setCharacterEventRate(s, rate) {
+    check(Object.hasOwn(characterEventRates, rate), "キャライベントの頻度設定を確認してください。");
+    s.characterEvents.rate = rate;
+  }
+  function pendingCharEvents(ce) {
+    return [...(ce.active ? [ce.active] : []), ...ce.queue];
+  }
+  function hasPendingTemplate(ce, templateId) {
+    return pendingCharEvents(ce).some(e => e.templateId === templateId);
+  }
+  function skillArchetype(p) {
+    const j = p.job;
+    if (["healer","cleric","bishop","saint","savior","apothecary","alchemist","miko","druid","spirit_lord","spirit_king"].includes(j)) return "heal";
+    if (["hunter","ranger","sniper","divineBow","thief","assassin","ninja","phantom","exorcist","shadow","magatsu"].includes(j)) return "scout";
+    if (["mage","sage","greatSage","archmage","bard","minstrel","idol","dancer"].includes(j)) return "craft";
+    return "martial";
+  }
+  const uniqueVisitDefs = {
+    shusai: {
+      title:"道場巡りの剣豪、木もれびの広場に立つ",
+      teaser:"シュウサイが木刀を手に、ホールの前を行き交う冒険者の足運びを眺めている。",
+      lines: (p) => [
+        { speakerId:null, speakerName:"ナレーション", text:"朝の広場で、白髪の剣士が静かに呼吸を整えながら冒険者たちの歩幅を見つめていた。" },
+        { speakerId:p.id, speakerName:familiarName(p), text:"「お初にお目にかかる。諸国の道場を巡る剣豪、シュウサイと申す。この町の剣筋、少し見せていただいていたところでござる」" },
+        { speakerId:p.id, speakerName:familiarName(p), text:"「実戦の香りがある隊ならば、拙者の剣も役に立つはず。貴殿がここのギルドマスターでござるな」" }
+      ],
+      choices: (p) => [
+        { id:"respect", label:"「ぜひ一度、隊の剣筋を見てください」", hint:"好印象（交渉評価＋8）・噂を記録",
+          reply:[{ speakerId:p.id, speakerName:familiarName(p), text:"「ほう、物怖じせぬ目をしておる。討伐の武勲が揃った折には、喜んで話を聞こうでござる」" }],
+          effects:{ visitBonus:{ shusai:8 }, rumor:"剣豪シュウサイが木もれびギルドの構えを気に入り、滞在を延ばしたそうだ。" } },
+        { id:"tea", label:"「まずは旅の疲れを癒やしてください」", hint:"好印象（交渉評価＋5）・町の士気＋2",
+          reply:[{ speakerId:p.id, speakerName:familiarName(p), text:"「かたじけない。心遣いの行き届くギルドは、得てして腕も確かなものでござる」" }],
+          effects:{ visitBonus:{ shusai:5 }, allInTownMorale:2 } }
+      ]
+    },
+    yuria: {
+      title:"白百合の盾を携えた姫騎士の訪れ",
+      teaser:"ユーリアがホールの看板を見上げ、白百合の紋章をそっと拭っている。",
+      lines: (p) => [
+        { speakerId:null, speakerName:"ナレーション", text:"陽光にきらめく白百合の盾を背に、凛とした立ち姿のエルフの騎士がギルドホールの戸を叩いた。" },
+        { speakerId:p.id, speakerName:familiarName(p), text:"「ごきげんよう、ギルドマスター様。わたくしはユーリア。領民を安心して託せる学び舎のようなギルドを探して旅をしておりますの」" },
+        { speakerId:p.id, speakerName:familiarName(p), text:"「宿の灯りと町の方々の信頼が集まる場所なら、わたくしの盾もきっとお役に立てるはずですわ」" }
+      ],
+      choices: (p) => [
+        { id:"pledge", label:"「町の誰もが安心して帰れる場所を目指しています」", hint:"好印象（交渉評価＋8）・噂を記録",
+          reply:[{ speakerId:p.id, speakerName:familiarName(p), text:"「まあ、素敵な志ですわ。信用と宿が整いましたら、ぜひ正式にお話しさせてくださいませ」" }],
+          effects:{ visitBonus:{ yuria:8 }, rumor:"白百合の姫騎士ユーリアが、この町の穏やかな暮らしぶりを称えていたという。" } },
+        { id:"escort", label:"「町の宿や広場をご案内しましょう」", hint:"好印象（交渉評価＋5）・15Gの心づけ",
+          reply:[{ speakerId:p.id, speakerName:familiarName(p), text:"「ありがとうございますわ。こちらは旅の茶葉のお礼ですの、皆さまで召し上がってくださいまし」" }],
+          effects:{ visitBonus:{ yuria:5 }, gold:15 } }
+      ]
+    },
+    riina: {
+      title:"封じ札の退魔忍と森の気配",
+      teaser:"リィナがホールの軒下で、森の方角へ向けてそっと札をかざしている。",
+      lines: (p) => [
+        { speakerId:null, speakerName:"ナレーション", text:"音もなくホールの入口に現れた忍装束の女性が、懐から朱印の押された封じ札を取り出した。" },
+        { speakerId:p.id, speakerName:familiarName(p), text:"「お邪魔します、退魔忍のリィナです。街道の祠を巡っていて、苔むす森の奥から微かな魔の揺らぎを感じ取りました」" },
+        { speakerId:p.id, speakerName:familiarName(p), text:"「森の洞を踏破できるギルドであれば、この封じ札を預けられます。お話を伺ってもよろしいですか」" }
+      ],
+      choices: (p) => [
+        { id:"share_map", label:"「森の洞の調査記録を共有しましょう」", hint:"好印象（交渉評価＋8）・噂を記録",
+          reply:[{ speakerId:p.id, speakerName:familiarName(p), text:"「助かります。用意周到なギルドですね……契約の折には、私の足と札でお返しします」" }],
+          effects:{ visitBonus:{ riina:8 }, rumor:"退魔忍リィナが街道の祠の異変を調べ、木もれびギルドに目を留めたらしい。" } },
+        { id:"charm", label:"「祠の見回り、お気をつけて」", hint:"好印象（交渉評価＋5）・薬草＋1",
+          reply:[{ speakerId:p.id, speakerName:familiarName(p), text:"「ありがとうございます。道中で摘んだ清めの薬草です、お役に立ててください」" }],
+          effects:{ visitBonus:{ riina:5 }, herb:1 } }
+      ]
+    },
+    yukina: {
+      title:"鈴の音と山の社の薬草かご",
+      teaser:"ユキナが香り高い薬草の束を抱えてホールを訪れている。",
+      lines: (p) => [
+        { speakerId:null, speakerName:"ナレーション", text:"涼やかな鈴の音が響き、山の社の巫女が薬草の詰まった籠を両手で抱えて入ってきた。" },
+        { speakerId:p.id, speakerName:familiarName(p), text:"「こんにちは、山の社から参りましたユキナです。この町には優しい方が多いと聞いて、摘みたての薬草をお持ちしました」" },
+        { speakerId:p.id, speakerName:familiarName(p), text:"「錬金術師さんのお店が開いていれば、私の薬草もきっと旅の方々の助けになると思うのです」" }
+      ],
+      choices: (p) => [
+        { id:"welcome", label:"「ぜひこの町の癒やし手になってほしい」", hint:"好印象（交渉評価＋8）・噂を記録",
+          reply:[{ speakerId:p.id, speakerName:familiarName(p), text:"「まあ、嬉しいです……！　ご縁が結べたときは、鈴の祈りで皆さまをお守りしますね」" }],
+          effects:{ visitBonus:{ yukina:8 }, rumor:"山の社の巫女ユキナが届けた薬草の香りが、ホールいっぱいに広がったそうだ。" } },
+        { id:"herb_gift", label:"「立派な薬草ですね、ありがたく受け取ります」", hint:"好印象（交渉評価＋5）・薬草＋1",
+          reply:[{ speakerId:p.id, speakerName:familiarName(p), text:"「はい、ぜひ使ってください。お怪我のある方がいらっしゃれば、いつでも声をかけてくださいね」" }],
+          effects:{ visitBonus:{ yukina:5 }, herb:1 } }
+      ]
+    },
+    jobava: {
+      title:"広場を見据える覇王の視察",
+      teaser:"ジョバヴァが腕を組み、町の城壁と街道の方角を鋭く見渡している。",
+      lines: (p) => [
+        { speakerId:null, speakerName:"ナレーション", text:"堂々たる体躯の男が広場の中央に立ち、四方の街道と防衛線を見渡していた。" },
+        { speakerId:p.id, speakerName:familiarName(p), text:"「ほう、貴様がここの頭領か。余はジョバヴァ。かつて数多の軍勢を率いた男だ」" },
+        { speakerId:p.id, speakerName:familiarName(p), text:"「余が測るのは金貨の山ではない。襲撃を退け、町を守り抜く胆力があるかどうかだ」" }
+      ],
+      choices: (p) => [
+        { id:"bold_reply", label:"「この町の守りは誰にも負けません」", hint:"好印象（交渉評価＋8）・噂を記録",
+          reply:[{ speakerId:p.id, speakerName:familiarName(p), text:"「はっはっは！　良い啖呵だ。襲撃を跳ね返した暁には、余の号令を貸してやろう」" }],
+          effects:{ visitBonus:{ jobava:8 }, rumor:"かつての覇王ジョバヴァが、この町の守備隊の気概に感心して笑ったらしい。" } },
+        { id:"tactics", label:"「防衛の要所について助言をいただけますか」", hint:"好印象（交渉評価＋5）・鉱石＋1",
+          reply:[{ speakerId:p.id, speakerName:familiarName(p), text:"「悪くない心がけだ。街道の要を押さえよ。道中で拾った良質な鉱石も置いていってやる」" }],
+          effects:{ visitBonus:{ jobava:5 }, ore:1 } }
+      ]
+    },
+    tanaka: {
+      title:"付箋だらけの手帳と名刺交換",
+      teaser:"タナカが丁寧に折りたたんだ名刺を差し出し、ホールの掲示板を眺めている。",
+      lines: (p) => [
+        { speakerId:null, speakerName:"ナレーション", text:"きっちり身なりを整えた男性が、色とりどりの付箋が飛び出した手帳を小脇に抱えて頭を下げた。" },
+        { speakerId:p.id, speakerName:familiarName(p), text:"「初めまして、タナカと申します。これまで見積もりと契約交渉を専門に担当してまいりました」" },
+        { speakerId:p.id, speakerName:familiarName(p), text:"「達成済みの依頼書を拝見できれば、御ギルドの成長性も見えてまいります。ぜひ一度ご面談を」" }
+      ],
+      choices: (p) => [
+        { id:"ledger", label:"「直近の依頼帳簿をお見せします」", hint:"好印象（交渉評価＋8）・噂を記録",
+          reply:[{ speakerId:p.id, speakerName:familiarName(p), text:"「おお、とても整理されていますね！　交渉役としてご一緒できる日を楽しみにしています」" }],
+          effects:{ visitBonus:{ tanaka:8 }, rumor:"凄腕の交渉人タナカが、木もれびギルドの堅実な帳簿を絶賛していたそうだ。" } },
+        { id:"coffee", label:"「まずは温かいお茶でも飲みながら話しましょう」", hint:"好印象（交渉評価＋5）・15Gの節約助言",
+          reply:[{ speakerId:p.id, speakerName:familiarName(p), text:"「恐れ入ります。あ、ちなみに備品のまとめ買いで少し経費が浮きそうですよ、メモを置いておきますね」" }],
+          effects:{ visitBonus:{ tanaka:5 }, gold:15 } }
+      ]
+    },
+    shiina: {
+      title:"街角に響く即興ステージ",
+      teaser:"シイナが広場の石畳でくるりと回り、町の住人たちに手を振っている。",
+      lines: (p) => [
+        { speakerId:null, speakerName:"ナレーション", text:"広場から軽やかな歌声と手拍子が聞こえてきた。歌い終えたシイナが目を輝かせて駆け寄ってくる。" },
+        { speakerId:p.id, speakerName:familiarName(p), text:"「わあ、あなたがマスターさん？　私、シイナ！　この町の空気、すっごく温かくて歌いやすいんだよ！」" },
+        { speakerId:p.id, speakerName:familiarName(p), text:"「もっと笑顔がいっぱい集まる町になったら、私ここをホームステージにしちゃおうかな！」" }
+      ],
+      choices: (p) => [
+        { id:"encore", label:"「広場をいつでもステージに使っていいよ」", hint:"好印象（交渉評価＋8）・噂を記録",
+          reply:[{ speakerId:p.id, speakerName:familiarName(p), text:"「やったー！　約束だよ、マスターさん！　みんなの満足度が高まったら、とびきりの契約しようね！」" }],
+          effects:{ visitBonus:{ shiina:8 }, rumor:"街角アイドルのシイナが「次はもっと大きなライブをやる！」と宣言していたそうだ。" } },
+        { id:"cheer", label:"「さっきの歌、町のみんなも喜んでいたよ」", hint:"好印象（交渉評価＋5）・町の士気＋3",
+          reply:[{ speakerId:p.id, speakerName:familiarName(p), text:"「えへへ、ありがとう！　もう一曲おまけで歌っちゃうね！」" }],
+          effects:{ visitBonus:{ shiina:5 }, allInTownMorale:3 } }
+      ]
+    },
+    goto: {
+      title:"木のおたまを提げた旅の料理人",
+      teaser:"ゴトウがホールの裏口からかまどの匂いを確かめるように微笑んでいる。",
+      lines: (p) => [
+        { speakerId:null, speakerName:"ナレーション", text:"香辛料の袋と年季の入った木のおたまを腰に下げた男が、気さくに声をかけてきた。" },
+        { speakerId:p.id, speakerName:familiarName(p), text:"「おう、ここが木もれびギルドか。俺はゴトウ、旅の厨房を渡り歩いてきた料理人だ」" },
+        { speakerId:p.id, speakerName:familiarName(p), text:"「宿屋か食堂のかまどが動いてるなら、遠征帰りの連中に腹いっぱい温かいもんを食わせてやりたいんだがな」" }
+      ],
+      choices: (p) => [
+        { id:"kitchen", label:"「温かいまかない、仲間たちが一番喜ぶはずです」", hint:"好印象（交渉評価＋8）・噂を記録",
+          reply:[{ speakerId:p.id, speakerName:familiarName(p), text:"「そうこなくっちゃな！　かまどの用意ができたら、いつでも声をかけてくれ」" }],
+          effects:{ visitBonus:{ goto:8 }, rumor:"旅の料理人ゴトウの作るまかないスープは、一口で疲れが飛ぶと評判らしい。" } },
+        { id:"taste", label:"「よろしければ旅の保存食のコツを教えてください」", hint:"好印象（交渉評価＋5）・薬草＋1",
+          reply:[{ speakerId:p.id, speakerName:familiarName(p), text:"「いいぜ、香り草をひとつまみ足すだけで味が締まるんだ。ほら、余りの薬草も置いてくよ」" }],
+          effects:{ visitBonus:{ goto:5 }, herb:1 } }
+      ]
+    },
+    meniya: {
+      title:"朱い扇の踊り子、帰還の足音を聴く",
+      teaser:"メニーヤが朱い扇をひらりと広げ、町の門のほうを見つめている。",
+      lines: (p) => [
+        { speakerId:null, speakerName:"ナレーション", text:"朱色の扇が風を切る柔らかな音とともに、旅の一座の踊り子が広場の縁に腰を下ろしていた。" },
+        { speakerId:p.id, speakerName:familiarName(p), text:"「ねぇ、マスター。遠征から仲間が揃って帰ってくるときの足音って、すごくいいリズムをしてるの知ってる？」" },
+        { speakerId:p.id, speakerName:familiarName(p), text:"「私、メニーヤ。無事に帰る仲間がいるギルドなら、私の舞もきっと息が合うと思うんだ」" }
+      ],
+      choices: (p) => [
+        { id:"dance_circle", label:"「ぜひその舞で、帰ってくる仲間を迎えてほしい」", hint:"好印象（交渉評価＋8）・噂を記録",
+          reply:[{ speakerId:p.id, speakerName:familiarName(p), text:"「ふふ、素敵な誘い方だね。みんなの足音が揃ったら、私もその輪に入るよ！」" }],
+          effects:{ visitBonus:{ meniya:8 }, rumor:"朱い扇の踊り子メニーヤが、木もれびギルドの隊と息を合わせたがっているそうだ。" } },
+        { id:"footwork", label:"「扇さばきの歩法、戦闘にも活きそうですね」", hint:"好印象（交渉評価＋5）・町の士気＋2",
+          reply:[{ speakerId:p.id, speakerName:familiarName(p), text:"「おっ、見る目があるね！　ちょっとしたステップのコツ、広場の皆にも見せてあげるよ」" }],
+          effects:{ visitBonus:{ meniya:5 }, allInTownMorale:2 } }
+      ]
+    }
+  };
+  const uniqueStoryDefs = {
+    shusai: {
+      title:"朝霧の素振りと剣豪の教え",
+      teaser:"夜明けの広場で、シュウサイが静かに木刀を振っている。",
+      lines: (p, partner) => [
+        { speakerId:null, speakerName:"ナレーション", text:"朝霧が残る広場に、シュウサイの木刀が風を切る鋭い音が響いていた。" },
+        { speakerId:p.id, speakerName:familiarName(p), text:"「おお、マスター殿。早起きでござるな。この町の朝は空気が澄んでおり、剣の冴えが違うでござる」" },
+        ...(partner ? [{ speakerId:partner.id, speakerName:familiarName(partner), text:eventVoiceLine(partner, "「すごい迫力{断}……{私}もその足運び、少し見習いたいところ{断}」") }] : [])
+      ],
+      choices: (p, partner) => [
+        { id:"lesson", label:partner ? familiarName(partner)+"にも稽古をつけてもらう" : "若手向けの稽古をお願いする", hint:"士気上昇" + (partner ? "・好感度＋6" : ""),
+          reply:[{ speakerId:p.id, speakerName:familiarName(p), text:"「うむ、喜んで引き受けよう。まずは腰を据え、一歩目を急がぬことからでござる！」" }],
+          effects:{ morale:{ [p.id]:5, ...(partner ? { [partner.id]:4 } : {}) }, affinity:partner ? [[p.id, partner.id, 6]] : [], career:{ [p.id]:"朝霧の広場で仲間に剣の足運びを指南した。" } } },
+        { id:"watch", label:"「その構え、じっくり見届けさせてください」", hint:"シュウサイの士気＋6・噂を記録",
+          reply:[{ speakerId:p.id, speakerName:familiarName(p), text:"「見取り稽古とは通でござるな。ならば渾身の一閃をお目にかけよう！」" }],
+          effects:{ morale:{ [p.id]:6 }, rumor:"夜明けの広場でシュウサイが披露した一閃に、早起きの町人たちが息を呑んだそうだ。", career:{ [p.id]:"朝の広場で渾身の型を披露した。" } } }
+      ]
+    },
+    yuria: {
+      title:"白百合の盾と故郷からの手紙",
+      teaser:"ユーリアがホールの窓辺で、白百合の紋章を丁寧に磨いている。",
+      lines: (p, partner) => [
+        { speakerId:null, speakerName:"ナレーション", text:"柔らかな午後の日差しの中、ユーリアが故郷から届いた封書を机に置き、盾の手入れをしていた。" },
+        { speakerId:p.id, speakerName:familiarName(p), text:"「マスター様、少しよろしいでしょうか。故郷の領民から『元気にしているか』と便りが届きましたの」" },
+        { speakerId:p.id, speakerName:familiarName(p), text:"「この町での日々を書き送りたいのですが……わたくし、少し胸がいっぱいになってしまって」" }
+      ],
+      choices: (p, partner) => [
+        { id:"write_together", label:"「この町での活躍を誇って書いていいですよ」", hint:"ユーリアの士気＋6" + (partner ? "・好感度＋5" : ""),
+          reply:[{ speakerId:p.id, speakerName:familiarName(p), text:"「ありがとうございますわ。頼もしい皆さまと巡り会えたこと、しっかり書き添えますわね」" }],
+          effects:{ morale:{ [p.id]:6 }, affinity:partner ? [[p.id, partner.id, 5]] : [], career:{ [p.id]:"故郷の領民へ、木もれびギルドでの日々を綴った返書を送った。" } } },
+        { id:"tea_party", label:"「故郷の茶菓子で、仲間と一息つきましょう」", hint:"町の士気＋3・噂を記録",
+          reply:[{ speakerId:p.id, speakerName:familiarName(p), text:"「まあ、素敵ですわ！　同封されていた焼き菓子を皆さまで分けましょう」" }],
+          effects:{ morale:{ [p.id]:4 }, allInTownMorale:2, rumor:"ユーリアの故郷の焼き菓子がホールで振る舞われ、穏やかなお茶会になったそうだ。", career:{ [p.id]:"故郷の焼き菓子を仲間と分け合い、英気を養った。" } } }
+      ]
+    },
+    riina: {
+      title:"夕暮れの祠と封じ札の見回り",
+      teaser:"リィナが町外れの古い祠に新しい札を貼る準備をしている。",
+      lines: (p) => [
+        { speakerId:null, speakerName:"ナレーション", text:"夕暮れの街道脇で、リィナが古い小さな祠に新しい封じ札を整えていた。" },
+        { speakerId:p.id, speakerName:familiarName(p), text:"「マスター、お疲れさまです。町の外周の祠をひと通り見回っていたところです」" },
+        { speakerId:p.id, speakerName:familiarName(p), text:"「今は静かですが、結界は日々の手入れが肝心ですので。あと一か所だけ確認して戻りますね」" }
+      ],
+      choices: (p) => [
+        { id:"accompany", label:"「最後の一か所、一緒に見回ろう」", hint:"リィナの士気＋5・薬草＋1・噂を記録",
+          reply:[{ speakerId:p.id, speakerName:familiarName(p), text:"「お気遣いありがとうございます。道端で清浄な薬草も見つかりました、倉庫へ入れておきますね」" }],
+          effects:{ morale:{ [p.id]:5 }, herb:1, rumor:"リィナの見回りのおかげで、町外れの祠の周りが清々しく保たれているらしい。", career:{ [p.id]:"マスターとともに町外れの祠を見回り、封じ札を新たにした。" } } },
+        { id:"rest", label:"「見回りはここまでにして、今夜はゆっくり休んで」", hint:"リィナの士気＋7",
+          reply:[{ speakerId:p.id, speakerName:familiarName(p), text:"「……ふふ、見抜かれましたか。ではお言葉に甘えて、今夜は温かいお茶をいただきます」" }],
+          effects:{ morale:{ [p.id]:7 }, career:{ [p.id]:"見回りの合間に息抜きを勧められ、英気を養った。" } } }
+      ]
+    },
+    yukina: {
+      title:"鈴の音と薬草の煎じ鍋",
+      teaser:"ユキナがホールの片隅で、山の薬草を丁寧に煎じている。",
+      lines: (p, partner) => [
+        { speakerId:null, speakerName:"ナレーション", text:"心地よい薬草の湯気と、時折ちりんと鳴る鈴の音がホールに広がっている。" },
+        { speakerId:p.id, speakerName:familiarName(p), text:"「マスター、山の社に伝わる疲れ取りの煎じ茶を作ってみました。少し苦いですけれど、よく効くのです」" },
+        { speakerId:p.id, speakerName:familiarName(p), text:"「今ここで皆さんにお配りしましょうか、それとも遠征用の薬草として分けておきましょうか」" }
+      ],
+      choices: (p, partner) => [
+        { id:"serve_all", label:"「町にいるみんなに一杯ずつ配ろう」", hint:"町にいる全員の士気＋3" + (partner ? "・好感度＋5" : ""),
+          reply:[{ speakerId:p.id, speakerName:familiarName(p), text:"「はい、喜んで！　皆さんに笑顔が戻ると、私まで嬉しくなってしまいます」" }],
+          effects:{ allInTownMorale:3, morale:{ [p.id]:3 }, affinity:partner ? [[p.id, partner.id, 5]] : [], career:{ [p.id]:"山の社ゆかりの煎じ茶をホールの仲間に振る舞った。" } } },
+        { id:"stock_herb", label:"「遠征用の薬草として備えておこう」", hint:"薬草＋1・ユキナの士気＋5",
+          reply:[{ speakerId:p.id, speakerName:familiarName(p), text:"「かしこまりました。乾燥させて小袋にまとめておきますね。きっと次の探索で役立ちます」" }],
+          effects:{ herb:1, morale:{ [p.id]:5 }, career:{ [p.id]:"遠征用の薬草を丁寧に調合して倉庫へ納めた。" } } }
+      ]
+    },
+    jobava: {
+      title:"覇王の古地図と作戦談義",
+      teaser:"ジョバヴァが大きなテーブルいっぱいに古い戦場地図を広げている。",
+      lines: (p, partner) => [
+        { speakerId:null, speakerName:"ナレーション", text:"ホールの長机に、使い込まれた羊皮紙の地図が広げられ、ジョバヴァが駒を並べていた。" },
+        { speakerId:p.id, speakerName:familiarName(p), text:"「来たか、マスター。退屈しのぎにこの周辺の地形を駒で組んでみたところだ」" },
+        { speakerId:p.id, speakerName:familiarName(p), text:"「小規模な隊でも、陣形と引き際さえ押さえれば大軍を翻弄できる。少し付き合え」" }
+      ],
+      choices: (p, partner) => [
+        { id:"debate", label:partner ? familiarName(partner)+"も呼んで作戦談義をする" : "前線の押し引きを詳しく聞く", hint:"士気上昇" + (partner ? "・好感度＋6" : "") + "・噂を記録",
+          reply:[{ speakerId:p.id, speakerName:familiarName(p), text:"「良い議論だった！　やはり志ある者たちと盤面を囲むのは痛快だな！」" }],
+          effects:{ morale:{ [p.id]:5, ...(partner ? { [partner.id]:4 } : {}) }, affinity:partner ? [[p.id, partner.id, 6]] : [], rumor:"覇王ジョバヴァの即席作戦会議が盛り上がり、冒険者たちの士気が上がったそうだ。", career:{ [p.id]:"ホールの机で古地図を広げ、仲間と作戦談義を交わした。" } } },
+        { id:"praise_home", label:"「今は戦場より、この町の暮らしが似合っていますね」", hint:"ジョバヴァの士気＋6・鉱石＋1",
+          reply:[{ speakerId:p.id, speakerName:familiarName(p), text:"「ふっ……余に向かって言うようになったな。だが、悪くない。土産に掘り出し物の鉱石をくれてやろう」" }],
+          effects:{ morale:{ [p.id]:6 }, ore:1, career:{ [p.id]:"戦場の記憶を語りつつ、木もれびの町の穏やかさを認めた。" } } }
+      ]
+    },
+    tanaka: {
+      title:"付箋だらけの収支見直しメモ",
+      teaser:"タナカがホールの片隅で、補給品の相場表を熱心に照らし合わせている。",
+      lines: (p, partner) => [
+        { speakerId:null, speakerName:"ナレーション", text:"机の上にずらりと並んだ領収書を前に、タナカが眼鏡を押し上げて微笑んだ。" },
+        { speakerId:p.id, speakerName:familiarName(p), text:"「マスター、お疲れさまです。先月分の備品発注を見直したところ、仕入れの重複を少し見つけまして」" },
+        { speakerId:p.id, speakerName:familiarName(p), text:"「今なら取引先に掛け合って端数を取り戻せますよ。いかがいたしましょう」" }
+      ],
+      choices: (p, partner) => [
+        { id:"reclaim", label:"「さすがタナカさん、ぜひ調整をお願い！」", hint:"資金＋25G・タナカの士気＋5",
+          reply:[{ speakerId:p.id, speakerName:familiarName(p), text:"「お任せください！　交渉の成果として25Gを金庫へ戻しておきました。数字が合うと気持ちいいですね」" }],
+          effects:{ gold:25, morale:{ [p.id]:5 }, career:{ [p.id]:"備品発注の見直し交渉でギルドの経費を節減した。" } } },
+        { id:"break", label:"「帳簿は十分だから、今日はお茶にしよう」", hint:"タナカの士気＋6" + (partner ? "・好感度＋5" : ""),
+          reply:[{ speakerId:p.id, speakerName:familiarName(p), text:"「おや、定時上がりのお気遣いですか！　ありがたいです、では喜んでご一緒します」" }],
+          effects:{ morale:{ [p.id]:6, ...(partner ? { [partner.id]:3 } : {}) }, affinity:partner ? [[p.id, partner.id, 5]] : [], career:{ [p.id]:"帳簿整理の合間に仲間と定時のお茶会を楽しんだ。" } } }
+      ]
+    },
+    shiina: {
+      title:"夕暮れの広場ミニライブ相談",
+      teaser:"シイナが譜面をぱらぱらめくりながら、嬉しそうに駆け寄ってくる。",
+      lines: (p, partner) => [
+        { speakerId:null, speakerName:"ナレーション", text:"夕焼け色に染まりはじめた広場で、シイナが手書きのセットリストを見せてくれた。" },
+        { speakerId:p.id, speakerName:familiarName(p), text:"「ねえねえマスター！　今夜、広場の灯りの下でちっちゃなライブやろうと思うんだけど、どっちの曲がいいかな？」" },
+        { speakerId:p.id, speakerName:familiarName(p), text:"「元気が出る応援ソングか、遠征の疲れを癒やすバラードか……マスターが決めて！」" }
+      ],
+      choices: (p, partner) => [
+        { id:"upbeat", label:"「みんなで手拍子できる応援ソングにしよう！」", hint:"町にいる全員の士気＋3・噂を記録",
+          reply:[{ speakerId:p.id, speakerName:familiarName(p), text:"「了解っ！　よ〜し、広場じゅうが笑顔になるくらい全力で歌ってくるね！」" }],
+          effects:{ allInTownMorale:3, morale:{ [p.id]:4 }, rumor:"夕暮れの広場でシイナの応援ソングが響き、町じゅうが手拍子に包まれたそうだ。", career:{ [p.id]:"夕暮れの広場で応援ソングを披露し、町を沸かせた。" } } },
+        { id:"ballad", label:"「ゆったり聴ける優しいバラードがいいな」", hint:"シイナの士気＋6" + (partner ? "・好感度＋5" : ""),
+          reply:[{ speakerId:p.id, speakerName:familiarName(p), text:"「ふふ、それも素敵だね。みんなが明日に向けてほっとできる歌、心を込めて届けるよ」" }],
+          effects:{ morale:{ [p.id]:6, ...(partner ? { [partner.id]:3 } : {}) }, affinity:partner ? [[p.id, partner.id, 5]] : [], career:{ [p.id]:"夕暮れの広場で優しいバラードを歌い、仲間の疲れを癒やした。" } } }
+      ]
+    },
+    goto: {
+      title:"新作まかないスープの試食会",
+      teaser:"ゴトウが湯気の立つ小鍋を手に、味見役を探している。",
+      lines: (p, partner) => [
+        { speakerId:null, speakerName:"ナレーション", text:"かまどの方から香ばしい匂いが漂い、ゴトウが木のスプーンを二つ差し出した。" },
+        { speakerId:p.id, speakerName:familiarName(p), text:"「おうマスター、ちょうどいいところに来た！　今度のまかない用に新作スープを二つ試作したんだ」" },
+        { speakerId:p.id, speakerName:familiarName(p), text:"「香草たっぷりのスタミナ鍋と、ほっとする野菜のポタージュ……次の定番はどっちがいいと思う？」" }
+      ],
+      choices: (p, partner) => [
+        { id:"stamina", label:"「香草たっぷりのスタミナ鍋！」", hint:"ゴトウの士気＋5・薬草＋1",
+          reply:[{ speakerId:p.id, speakerName:familiarName(p), text:"「よし、決まりだ！　余った香り草は遠征用に束ねといたから、持ってってくれよな」" }],
+          effects:{ morale:{ [p.id]:5 }, herb:1, career:{ [p.id]:"新作の香草スタミナ鍋をギルドの定番まかないに加えた。" } } },
+        { id:"potage", label:"「ほっとする野菜のポタージュ！」", hint:"士気上昇" + (partner ? "・好感度＋6" : "") + "・噂を記録",
+          reply:[{ speakerId:p.id, speakerName:familiarName(p), text:"「へへ、優しい味が一番染みるもんな。さっそく今夜のまかないでたっぷり仕込むぜ！」" }],
+          effects:{ morale:{ [p.id]:5, ...(partner ? { [partner.id]:4 } : {}) }, affinity:partner ? [[p.id, partner.id, 6]] : [], rumor:"ゴトウの新作ポタージュが「帰還後のご褒美」として冒険者たちの間で話題になっている。", career:{ [p.id]:"新作の野菜ポタージュを仲間たちに振る舞った。" } } }
+      ]
+    },
+    meniya: {
+      title:"朱い扇のステップ稽古",
+      teaser:"メニーヤが広場の隅で軽やかに舞い、仲間に手招きしている。",
+      lines: (p, partner) => [
+        { speakerId:null, speakerName:"ナレーション", text:"朱い扇がくるりと弧を描き、メニーヤが楽しそうにリズムを刻んでいる。" },
+        { speakerId:p.id, speakerName:familiarName(p), text:"「あ、マスター！　ちょうどステップの稽古をしてたの。この足さばき、魔物の攻撃をかわすコツにもなるんだよ」" },
+        ...(partner ? [{ speakerId:partner.id, speakerName:familiarName(partner), text:eventVoiceLine(partner, "「軽やかな動き{断}。{私}にも真似できるか気になる{断}」") }] : [])
+      ],
+      choices: (p, partner) => [
+        { id:"join_dance", label:partner ? familiarName(partner)+"と一緒にステップを試す" : "輪に加わってリズムを合わせる", hint:"士気上昇" + (partner ? "・好感度＋6" : ""),
+          reply:[{ speakerId:p.id, speakerName:familiarName(p), text:"「そうそう、いいリズム！　息が合ってくると、戦うときも背中を預けやすくなるんだよね！」" }],
+          effects:{ morale:{ [p.id]:5, ...(partner ? { [partner.id]:4 } : {}) }, affinity:partner ? [[p.id, partner.id, 6]] : [], career:{ [p.id]:"広場で仲間と扇の舞のステップを合わせ、息を深めた。" } } },
+        { id:"applaud", label:"「見事な舞だ、広場の観客と一緒に拍手を送る」", hint:"資金＋20G・噂を記録",
+          reply:[{ speakerId:p.id, speakerName:familiarName(p), text:"「わっ、見物客の人たちがおひねりをくれたよ！　ギルドのお茶代にしちゃおうか！」" }],
+          effects:{ gold:20, morale:{ [p.id]:4 }, rumor:"メニーヤの鮮やかな扇舞が広場の人々を魅了し、温かな拍手が湧き起こったそうだ。", career:{ [p.id]:"広場で扇舞を披露し、町の人々から喝采を浴びた。" } } }
+      ]
+    }
+  };
+  function buildInteractionEvent(s, templateId, a, b) {
+    const na = familiarName(a), nb = familiarName(b);
+    if (templateId === "inter_pacing_clash") {
+      const aLine = traitPick(a, {
+        bold: "「{仲間}、次の遠征はどんどん奥へ踏み込むのが一番{断}！ 勢いが大事{断}」",
+        kind: "「{仲間}、無理のない歩調で進むのが安心{断}。みんな一緒が一番{断}」",
+        shy: "「あ、あの{仲間}……{私}は慎重な道順のほうが安心{断}」",
+        careful: "「{仲間}、先の見通しを立ててから進むのが定石{断}。油断は禁物{断}」"
+      });
+      const bLine = traitPick(b, {
+        bold: "「それはそうだけど、{私}は好機を逃したくない気分{断}！」",
+        kind: "「わかるけど、{私}は傷つく人が出ない段取りが優先{断}」",
+        shy: "「うぅ、{仲間}の意見もわかるけど……{私}、ちょっとドキドキ{断}」",
+        careful: "「勢いだけでは危うい場面も多いもの。{私}は安全策に一票{断}」"
+      });
+      return {
+        templateId, kind:"interaction", subtype:"spat",
+        title:"先を急ぐ足、確かめる足",
+        teaser:na+"と"+nb+"が、次の遠征の進み方をめぐって小さな口論をしている。",
+        context:na+"（"+safeTraitName(a)+"） × "+nb+"（"+safeTraitName(b)+"）",
+        actors:[a.id, b.id],
+        lines:[
+          { speakerId:null, speakerName:"ナレーション", text:"ホールの地図卓の前で、"+na+"と"+nb+"が身振り手振りを交えて意見をぶつけ合っていた。" },
+          { speakerId:a.id, speakerName:na, text:eventVoiceLine(a, aLine, { friend:nb }) },
+          { speakerId:b.id, speakerName:nb, text:eventVoiceLine(b, bLine, { friend:na }) }
+        ],
+        choices:[
+          { id:"balance", label:"「二人の長所を合わせれば最強の隊だよ」", hint:"好感度＋6・二人の士気＋3",
+            reply:[
+              { speakerId:a.id, speakerName:na, text:eventVoiceLine(a, "「……{マ}がそう言うなら、{仲間}の意見も聞いてみるつもり{断}」", { friend:nb }) },
+              { speakerId:b.id, speakerName:nb, text:eventVoiceLine(b, "「ふふ、{私}も{仲間}の頼もしさは認めているところ{断}」", { friend:na }) }
+            ],
+            effects:{ affinity:[[a.id, b.id, 6]], morale:{ [a.id]:3, [b.id]:3 } } },
+          { id:"back_a", label:"「今回は"+na+"の考えを採ってみよう」", hint:na+"の士気＋5・好感度＋3",
+            reply:[
+              { speakerId:a.id, speakerName:na, text:eventVoiceLine(a, "「やった！ {マ}、期待に応えてみせるつもり{断}」", { friend:nb }) },
+              { speakerId:b.id, speakerName:nb, text:eventVoiceLine(b, "「了解。じゃあ{私}は{仲間}のフォロー役{断}」", { friend:na }) }
+            ],
+            effects:{ affinity:[[a.id, b.id, 3]], morale:{ [a.id]:5, [b.id]:1 } } },
+          { id:"treat", label:"「議論の続きはお茶を飲みながらにしよう」", hint:"二人の士気＋4・好感度＋4・噂を記録",
+            reply:[
+              { speakerId:b.id, speakerName:nb, text:eventVoiceLine(b, "「あはは、たしかに喉が渇いたところ{断}。{仲間}、席を取っておく{断}」", { friend:na }) }
+            ],
+            effects:{ affinity:[[a.id, b.id, 4]], morale:{ [a.id]:4, [b.id]:4 }, rumor:na+"と"+nb+"は意見がぶつかっても最後はお茶で笑い合う、いいコンビらしい。" } }
+        ]
+      };
+    }
+    if (templateId === "inter_gear_help") {
+      const aLine = traitPick(a, {
+        bold: "「おっ{仲間}、留め具が緩んでるぞ！ {私}がさっと締め直してやる番{断}」",
+        kind: "「{仲間}、肩当ての紐が少しほつれてるよ。今のうちに直しておこうね、{私}の得意分野{断}」",
+        shy: "「あ、あの{仲間}……装備の金具、少し外れかけてて……よかったら{私}に手伝わせてほしい気持ち{断}」",
+        careful: "「{仲間}、そのままでは戦闘中に緩む恐れあり。{私}が予備の革紐で補強する段取り{断}」"
+      });
+      const bLine = traitPick(b, {
+        bold: "「おお、助かる！ 気づかなかったのは{私}の不覚{断}」",
+        kind: "「ありがとう{仲間}。気にかけてもらえて本当に心強い{断}」",
+        shy: "「わっ、気づいてくれたんだ……{仲間}、ほんとうにありがとう{断}」",
+        careful: "「点検の目を増やしてもらえて感謝。これで次の出撃も万全{断}」"
+      });
+      return {
+        templateId, kind:"interaction", subtype:"help",
+        title:"出発前の道具直し",
+        teaser:na+"が"+nb+"の装備のほつれに気づき、軒先で手入れを手伝っている。",
+        context:"町の助け合い ・ 好感度 "+affinity(s, a.id, b.id),
+        actors:[a.id, b.id],
+        lines:[
+          { speakerId:null, speakerName:"ナレーション", text:"ギルドホールの軒先で、"+na+"と"+nb+"が並んで武具の留め具を点検していた。" },
+          { speakerId:a.id, speakerName:na, text:eventVoiceLine(a, aLine, { friend:nb }) },
+          { speakerId:b.id, speakerName:nb, text:eventVoiceLine(b, bLine, { friend:na }) }
+        ],
+        choices:[
+          { id:"praise", label:"「いい支え合いだな、と声をかける」", hint:"好感度＋6・二人の士気＋3",
+            reply:[{ speakerId:a.id, speakerName:na, text:eventVoiceLine(a, "「{マ}、仲間どうし助け合うのがこのギルドの流儀{断}」") }],
+            effects:{ affinity:[[a.id, b.id, 6]], morale:{ [a.id]:3, [b.id]:3 } } },
+          { id:"oil", label:"「手入れ用の油と布を差し入れる」", hint:"二人の士気＋4・好感度＋4",
+            reply:[{ speakerId:b.id, speakerName:nb, text:eventVoiceLine(b, "「わあ、新品みたいにぴかぴか{断}！ {マ}、ありがとう{断}」") }],
+            effects:{ affinity:[[a.id, b.id, 4]], morale:{ [a.id]:4, [b.id]:4 } } }
+        ]
+      };
+    }
+    if (templateId === "inter_tavern_rumor") {
+      const hasInnOrTavern = hasInn(s) || hasWorkingShop(s, "kitchen") || Object.values(s.town.plots).includes("tavern");
+      const openDungeonId = Object.keys(dungeons).filter(id => dungeonOpen(s, id)).at(-1) || "moss";
+      const dName = getDungeon(s, openDungeonId)?.name || "苔むす森の洞";
+      const rumorLine = hasInnOrTavern
+        ? "「広場の店の焼きたてパン、夕方に行くとおまけが付くって噂{断}。それに"+dName+"の奥に珍しい光を見た旅人がいる話{断}」"
+        : "「さっき広場を通った行商人が、"+dName+"のあたりで珍しい魔物の足跡を見たって言ってた話{断}」";
+      const rumorText = hasInnOrTavern
+        ? na+"と"+nb+"が広場で仕入れた噂：夕方のお店のおまけと、"+dName+"の奥の不思議な光の話。"
+        : na+"と"+nb+"が広場で仕入れた噂："+dName+"周辺で珍しい足跡を見かけた行商人の話。";
+      return {
+        templateId, kind:"interaction", subtype:"rumor",
+        title:"広場のベンチで聞いた噂",
+        teaser:na+"と"+nb+"が広場の木陰で、町に流れてきた小さな噂話を交換している。",
+        context:"町角の噂話",
+        actors:[a.id, b.id],
+        lines:[
+          { speakerId:null, speakerName:"ナレーション", text:"風通しのいい広場のベンチで、"+na+"と"+nb+"が楽しそうに声をひそめていた。" },
+          { speakerId:a.id, speakerName:na, text:eventVoiceLine(a, rumorLine, { friend:nb }) },
+          { speakerId:b.id, speakerName:nb, text:eventVoiceLine(b, traitPick(b, {
+            bold:"「おおっ、そいつは面白そうな話{断}！ 次に行くときの楽しみ{断}」",
+            kind:"「へえ、町がにぎやかになるのは嬉しいこと{断}。{マ}にも知らせておこう」",
+            shy:"「ふしぎな話……でも{仲間}と一緒なら、少しだけ気になる気分{断}」",
+            careful:"「噂は話半分に聞くのが鉄則。でも記録しておく価値はある話{断}」"
+          }), { friend:na }) }
+        ],
+        choices:[
+          { id:"note", label:"「掲示板の片隅に噂メモを残しておこう」", hint:"噂を記録・好感度＋4・士気＋2",
+            reply:[{ speakerId:a.id, speakerName:na, text:eventVoiceLine(a, "「さすが{マ}、聞き耳が早い{断}！ また面白い話があったら報告するつもり{断}」") }],
+            effects:{ affinity:[[a.id, b.id, 4]], morale:{ [a.id]:2, [b.id]:2 }, rumor:rumorText } },
+          { id:"chat", label:"「自分も輪に入って詳しく聞き返す」", hint:"噂を記録・二人の士気＋4・好感度＋3",
+            reply:[{ speakerId:b.id, speakerName:nb, text:eventVoiceLine(b, "「{マ}も交ざってくれると、なんだか楽しい時間{断}」") }],
+            effects:{ affinity:[[a.id, b.id, 3]], morale:{ [a.id]:4, [b.id]:4 }, rumor:rumorText } }
+        ]
+      };
+    }
+    if (templateId === "inter_lunch_spat") {
+      return {
+        templateId, kind:"interaction", subtype:"spat",
+        title:"最後の焼きパンをめぐって",
+        teaser:"ホールの食卓で、残った最後の焼きパンを前に"+na+"と"+nb+"がにらめっこしている。",
+        context:"ギルドの小さな小競り合い",
+        actors:[a.id, b.id],
+        lines:[
+          { speakerId:null, speakerName:"ナレーション", text:"昼下がりのホール。かごの中に残った最後のくるみパンを前に、"+na+"と"+nb+"の手が同時に伸びた。" },
+          { speakerId:a.id, speakerName:na, text:eventVoiceLine(a, traitPick(a, {
+            bold:"「待った{仲間}！ 今朝の稽古で一番お腹が空いてるのは{私}{断}！」",
+            kind:"「あ、{仲間}も狙ってた？ でも……ちょっとだけ{私}も食べたい気分{断}」",
+            shy:"「あ、あの……{私}、さっきからこのパンが気になってて……でも{仲間}が先なら……」",
+            careful:"「{仲間}、先着順の原則に従えば{私}のほうが半歩ほど早い計算{断}」"
+          }), { friend:nb }) },
+          { speakerId:b.id, speakerName:nb, text:eventVoiceLine(b, traitPick(b, {
+            bold:"「いやいや、{私}だって朝から働きづめ{断}！ ここは勝負{断}！」",
+            kind:"「ふふ、そんなに美味しそうだものね。どう分けるか相談しよっか、{仲間}」",
+            shy:"「わわっ、取り合いになるのは恥ずかしいところ{断}……」",
+            careful:"「なるほど、では公平な分配案を考えるのが先決{断}」"
+          }), { friend:na }) }
+        ],
+        choices:[
+          { id:"split", label:"「きれいに半分こにしよう」", hint:"好感度＋6・二人の士気＋3",
+            reply:[{ speakerId:a.id, speakerName:na, text:eventVoiceLine(a, "「うん、{仲間}と分け合うほうがずっと美味しいもの{断}！」", { friend:nb }) }],
+            effects:{ affinity:[[a.id, b.id, 6]], morale:{ [a.id]:3, [b.id]:3 } } },
+          { id:"jam", label:"「戸棚の果実ジャムと紅茶も出してくるよ」", hint:"二人の士気＋5・好感度＋4",
+            reply:[{ speakerId:b.id, speakerName:nb, text:eventVoiceLine(b, "「わあ、急に贅沢なおやつタイム{断}！ {マ}、ごちそうさま{断}」") }],
+            effects:{ affinity:[[a.id, b.id, 4]], morale:{ [a.id]:5, [b.id]:5 } } }
+        ]
+      };
+    }
+    if (templateId === "inter_quiet_tea") {
+      return {
+        templateId, kind:"interaction", subtype:"banter",
+        title:"夕暮れのひと休み",
+        teaser:na+"と"+nb+"が広場の夕焼けを眺めながら、穏やかに言葉を交わしている。",
+        context:"日常のひとコマ（見届けイベント）",
+        actors:[a.id, b.id],
+        lines:[
+          { speakerId:null, speakerName:"ナレーション", text:"日が傾き、広場に街灯が灯りはじめたころ。"+na+"と"+nb+"が並んで温かい湯飲みに手を添えていた。" },
+          { speakerId:a.id, speakerName:na, text:eventVoiceLine(a, traitPick(a, {
+            bold:"「こうして見ると、この町もずいぶんにぎやかになった感じ{断}！ {仲間}、明日も気合十分{断}」",
+            kind:"「夕焼けがきれいね、{仲間}。みんなが無事に帰ってこられる町って、やっぱり素敵{断}」",
+            shy:"「風が涼しくて気持ちいい……{仲間}とこうして座ってると、なんだか安心{断}」",
+            careful:"「明日の天気は良さそう。{仲間}、今夜はしっかり休んで備えるのが上策{断}」"
+          }), { friend:nb }) },
+          { speakerId:b.id, speakerName:nb, text:eventVoiceLine(b, "「うん。また明日もよろしくね、{仲間}。この町の夕暮れ、{私}も好き{断}」", { friend:na }) }
+        ],
+        choices:[],
+        ackReply:{
+          text:"穏やかな夕暮れの語らいをそっと見届けた。",
+          effects:{ affinity:[[a.id, b.id, 3]], morale:{ [a.id]:2, [b.id]:2 } }
+        }
+      };
+    }
+    if (templateId === "inter_close_bond") {
+      const score = affinity(s, a.id, b.id);
+      return {
+        templateId, kind:"interaction", subtype:"bond",
+        title:"言葉がなくても通じる間合い",
+        teaser:"親しい"+na+"と"+nb+"が、息ぴったりの動きで荷造りを終えて笑い合っている。",
+        context:"好感度 "+score+" ・ 親しい相棒",
+        actors:[a.id, b.id],
+        lines:[
+          { speakerId:null, speakerName:"ナレーション", text:"言葉も交わさぬまま、"+na+"が差し出したロープを"+nb+"が流れるように結び終えた。" },
+          { speakerId:a.id, speakerName:na, text:eventVoiceLine(a, "「ははっ、{仲間}とはもう言わなくても呼吸が合う感じ{断}」", { friend:nb }) },
+          { speakerId:b.id, speakerName:nb, text:eventVoiceLine(b, "「{私}も{仲間}が隣にいると、不思議と背中が軽くなる気分{断}」", { friend:na }) }
+        ],
+        choices:[
+          { id:"cheer", label:"「本当に頼もしい相棒どうしになったな」", hint:"好感度＋6・二人の士気＋4・履歴に記録",
+            reply:[{ speakerId:a.id, speakerName:na, text:eventVoiceLine(a, "「{マ}にそう言われると照れくさいけど……これからも二人で支え合うつもり{断}」") }],
+            effects:{ affinity:[[a.id, b.id, 6]], morale:{ [a.id]:4, [b.id]:4 }, career:{ [a.id]:nb+"との息の合った連携をギルドで称えられた。", [b.id]:na+"との息の合った連携をギルドで称えられた。" } } },
+          { id:"tea", label:"「二人分の香り茶を淹れて労う」", hint:"好感度＋8・二人の士気＋3",
+            reply:[{ speakerId:b.id, speakerName:nb, text:eventVoiceLine(b, "「わあ、いい香り！ {仲間}、ゆっくりいただこう」", { friend:na }) }],
+            effects:{ affinity:[[a.id, b.id, 8]], morale:{ [a.id]:3, [b.id]:3 } } }
+        ]
+      };
+    }
+    if (templateId === "inter_retired_chat") {
+      // a = active roster member, b = retired resident
+      return {
+        templateId, kind:"interaction", subtype:"banter",
+        title:"先輩冒険者との思い出話",
+        teaser:"引退して町に残った"+nb+"が、"+na+"に昔の遠征の話を聞かせている。",
+        context:"世代をつなぐ交流 ・ 引退した"+nb,
+        actors:[a.id, b.id],
+        lines:[
+          { speakerId:null, speakerName:"ナレーション", text:"広場のベンチで、引退した"+nb+"が現役の"+na+"に懐かしそうに昔話を語っていた。" },
+          { speakerId:b.id, speakerName:nb, text:eventVoiceLine(b, "「昔は{私}もあの森でずいぶん冷や汗をかいたもの{断}。でも仲間がいれば乗り越えられるもの{断}」", { friend:na }) },
+          { speakerId:a.id, speakerName:na, text:eventVoiceLine(a, "「{仲間}の経験談、すごく勉強になる話{断}。{私}も負けないように頑張るつもり{断}」", { friend:nb }) }
+        ],
+        choices:[
+          { id:"listen", label:"「先輩の知恵、これからもぜひ聞かせてください」", hint:"好感度＋6・"+na+"の士気＋5・噂を記録",
+            reply:[{ speakerId:b.id, speakerName:nb, text:eventVoiceLine(b, "「ははっ、いつでも話し相手になるつもり{断}。町のことも見守っているから安心{断}」") }],
+            effects:{ affinity:[[a.id, b.id, 6]], morale:{ [a.id]:5, [b.id]:3 }, rumor:"引退した"+nb+"の昔話に、現役の"+na+"が目を輝かせて聞き入っていたそうだ。" } },
+          { id:"thank", label:"「いつも町を温かく見守ってくれてありがとう」", hint:"二人の士気＋4・好感度＋4",
+            reply:[{ speakerId:a.id, speakerName:na, text:eventVoiceLine(a, "「先輩が待っててくれる町だと思うと、遠征も心強い{断}」") }],
+            effects:{ affinity:[[a.id, b.id, 4]], morale:{ [a.id]:4, [b.id]:4 } } }
+        ]
+      };
+    }
+    return null;
+  }
+  function buildPersonalEvent(s, templateId, p, extra = {}) {
+    const name = familiarName(p);
+    const firstSkill = p.skills?.[0] ? abilities[p.skills[0]]?.name || "基本の技" : "基本の技";
+    const depth = deepest(p);
+    if (templateId === "pers_worry_consult") {
+      const worryLine = traitPick(p, {
+        bold: "「{マ}、ちょっといいかな。普段は強気だけど……たまに{私}の勢いだけで突っ走ってないか、少し不安な気分{断}」",
+        kind: "「{マ}、少し相談。みんなを守りたいのに、{私}の力が足りなかったらどうしようって考えちゃうことがあるの。ちょっと弱気{断}」",
+        shy: "「あ、あの{マ}……{私}、ちゃんとみんなの役に立ててるかなって、ときどき心配{断}……」",
+        careful: "「{マ}、少しお時間を。次の遠征の備えを考えるほど、{私}の見落としがないか気がかりな心境{断}」"
+      });
+      return {
+        templateId, kind:"personal", subtype:"worry",
+        title:name+"の小さな相談",
+        teaser:name+"が少し迷った様子で、ギルドマスターに話しかけてきた。",
+        context:name+"（"+safeJobName(p)+"・Lv."+(p.level ?? 1)+"）の悩み相談",
+        actors:[p.id],
+        lines:[
+          { speakerId:null, speakerName:"ナレーション", text:"静かなホールの執務机のそばで、"+name+"がそっと足を止めた。" },
+          { speakerId:p.id, speakerName:name, text:eventVoiceLine(p, worryLine) }
+        ],
+        choices:[
+          { id:"encourage", label:"「君の持ち味を誰より頼りにしているよ」", hint:name+"の士気＋7・歩みに記録",
+            reply:[{ speakerId:p.id, speakerName:name, text:eventVoiceLine(p, "「……ありがとう、{マ}。その一言で肩の荷がふっと軽くなった気分{断}！」") }],
+            effects:{ morale:{ [p.id]:7 }, career:{ [p.id]:"迷いをマスターに打ち明け、自分の持ち味を信じて前を向いた。" } } },
+          { id:"practical", label:"「装備と戦術を一緒に見直して備えよう」", hint:name+"の士気＋5・薬草＋1",
+            reply:[{ speakerId:p.id, speakerName:name, text:eventVoiceLine(p, "「うん、手順を確かめると落ち着くもの{断}。あ、荷物の整理で予備の薬草も見つかったよ！」") }],
+            effects:{ morale:{ [p.id]:5 }, herb:1 } },
+          { id:"rest", label:"「焦らなくていい、今日は少し息抜きしよう」", hint:name+"の士気＋6・噂を記録",
+            reply:[{ speakerId:p.id, speakerName:name, text:eventVoiceLine(p, "「ふふ、{マ}は優しいね。じゃあ広場を少し散歩して気分転換の予定{断}」") }],
+            effects:{ morale:{ [p.id]:6 }, rumor:name+"は息抜きの散歩のあと、晴れやかな表情でホールに戻ってきたそうだ。" } }
+        ]
+      };
+    }
+    if (templateId === "pers_goal_ambition") {
+      const targetText = depth > 0 ? "第"+(depth+1)+"層のさらに奥" : "まだ見ぬ森の奥";
+      return {
+        templateId, kind:"personal", subtype:"goal",
+        title:name+"の新しい目標",
+        teaser:name+"が目を輝かせて、これから目指したい目標を語ってくれた。",
+        context:name+"の目標 ・ 得意技「"+firstSkill+"」",
+        actors:[p.id],
+        lines:[
+          { speakerId:null, speakerName:"ナレーション", text:"鍛錬を終えた"+name+"が、汗を拭きながら晴れやかな表情で近づいてきた。" },
+          { speakerId:p.id, speakerName:name, text:eventVoiceLine(p, "「{マ}！ {私}、次の目標を決めたところ{断}。『{技}』の精度を磨いて、"+targetText+"まで胸を張って歩けるようになりたい気持ち{断}」", { skill:firstSkill }) }
+        ],
+        choices:[
+          { id:"support", label:"「素晴らしい目標だ、ギルド全体で応援するよ」", hint:name+"の士気＋6・歩みに記録",
+            reply:[{ speakerId:p.id, speakerName:name, text:eventVoiceLine(p, "「よしっ、気合が入った！ {マ}に成長を見せられるよう頑張るつもり{断}」") }],
+            effects:{ morale:{ [p.id]:6 }, career:{ [p.id]:"「"+firstSkill+"」を磨き、"+targetText+"を目指す目標を誓った。" } } },
+          { id:"steady", label:"「焦らず一歩ずつ積み上げていこう」", hint:name+"の士気＋4・鉱石＋1",
+            reply:[{ speakerId:p.id, speakerName:name, text:eventVoiceLine(p, "「はい、着実が一番{断}。さっき練習のついでに拾った鉱石も倉庫へ入れておく予定{断}」") }],
+            effects:{ morale:{ [p.id]:4 }, ore:1 } }
+        ]
+      };
+    }
+    if (templateId === "pers_skill_shine") {
+      const arch = skillArchetype(p);
+      const sceneMap = {
+        heal:  { narr:"広場で転んで膝を擦りむいた町の子どもを、"+name+"が手際よく手当てしていた。", line:"「ほら、もう痛くないよ。{職}の腕が役立って嬉しい気持ち{断}」", rumor:name+"が町の子どもを優しく手当てし、保護者から感謝されたそうだ。" },
+        scout: { narr:"道端に落ちていた小さな銀の指輪を、"+name+"が鋭い観察眼ですぐに見つけ出した。", line:"「ちょっとした痕跡を見逃さないのが{職}の持ち味{断}。持ち主も喜んでくれて安心{断}」", rumor:name+"が落とし物をあっという間に見つけ出し、町の評判になったそうだ。" },
+        craft: { narr:"夕暮れの広場で、"+name+"が特技を披露すると、周囲に柔らかな笑顔の輪が広がった。", line:"「みんなが笑顔になってくれると、{私}のほうまで元気が出るもの{断}」", rumor:name+"のちょっとした特技披露に、広場の住人たちが拍手を送っていたそうだ。" },
+        martial:{ narr:"荷車の車輪がぬかるみにはまった商人を、"+name+"が軽々と力を貸して引き上げた。", line:"「このくらいお安い御用！ 日頃の鍛錬の成果{断}」", rumor:name+"が商人の荷車を軽々と助け上げ、お礼の品を受け取ったそうだ。" }
+      }[arch];
+      return {
+        templateId, kind:"personal", subtype:"skill",
+        title:"町角で光る"+name+"の特技",
+        teaser:name+"が町の困りごとを得意分野でさっと解決したようだ。",
+        context:"特技の発揮 ・ "+safeJobName(p),
+        actors:[p.id],
+        lines:[
+          { speakerId:null, speakerName:"ナレーション", text:sceneMap.narr },
+          { speakerId:p.id, speakerName:name, text:eventVoiceLine(p, sceneMap.line) }
+        ],
+        choices:[
+          { id:"accept_tip", label:"「町からの謝礼、ありがたく受け取ろう」", hint:"資金＋20G・"+name+"の士気＋4・噂を記録",
+            reply:[{ speakerId:p.id, speakerName:name, text:eventVoiceLine(p, "「ギルドの足しになるなら何より{断}！ また困ってる人がいたら手を貸すつもり{断}」") }],
+            effects:{ gold:20, morale:{ [p.id]:4 }, rumor:sceneMap.rumor } },
+          { id:"share_treat", label:"「お礼の品はホールの仲間と分け合おう」", hint:name+"の士気＋5・町にいる全員の士気＋2・噂を記録",
+            reply:[{ speakerId:p.id, speakerName:name, text:eventVoiceLine(p, "「それが一番！ みんなで分けるほうが楽しいもの{断}」") }],
+            effects:{ morale:{ [p.id]:3 }, allInTownMorale:2, rumor:sceneMap.rumor } }
+        ]
+      };
+    }
+    if (templateId === "pers_backstory_echo") {
+      const originLine = p.backstory
+        ? "「『"+p.backstory.split("\n")[0].slice(0, 42)+"』……そんな過去を経てここへ来たけれど、今ではこのギルドが一番の居場所{断}」"
+        : "「"+safeSpeciesName(p)+"として旅を続けてきたけれど、この町の木もれびは不思議と心が落ち着く場所{断}」";
+      return {
+        templateId, kind:"personal", subtype:"backstory",
+        title:name+"の歩みと、この町の居場所",
+        teaser:name+"がふと昔のことを思い出し、静かに胸の内を語ってくれた。",
+        context:"個人エピソード ・ 来歴と因縁",
+        actors:[p.id],
+        lines:[
+          { speakerId:null, speakerName:"ナレーション", text:"窓から差し込む木もれびを見上げながら、"+name+"がぽつりと昔の話を始めた。" },
+          { speakerId:p.id, speakerName:name, text:eventVoiceLine(p, originLine) }
+        ],
+        choices:[
+          { id:"home", label:"「いつでも帰ってこられる場所にしよう」", hint:name+"の士気＋7・歩みに記録",
+            reply:[{ speakerId:p.id, speakerName:name, text:eventVoiceLine(p, "「……うん。{マ}、その言葉、ずっと忘れないつもり{断}」") }],
+            effects:{ morale:{ [p.id]:7 }, career:{ [p.id]:"自分の来歴を語り、木もれびギルドを大切な居場所と確かめた。" } } },
+          { id:"toast", label:"「これまでの歩みと、これからに乾杯しよう」", hint:name+"の士気＋5・噂を記録",
+            reply:[{ speakerId:p.id, speakerName:name, text:eventVoiceLine(p, "「ふふ、これからの物語のほうがきっと長くて楽しいはず{断}！」") }],
+            effects:{ morale:{ [p.id]:5 }, rumor:name+"が「このギルドに来てよかった」と微笑んでいたという。" } }
+        ]
+      };
+    }
+    if (templateId === "pers_spouse_evening" && extra.spouse) {
+      const sp = extra.spouse, sn = familiarName(sp);
+      return {
+        templateId, kind:"personal", subtype:"family",
+        title:"ふたりで過ごす町の夕暮れ",
+        teaser:"夫婦の"+name+"と"+sn+"が、肩を並べて広場を歩いている。",
+        context:"家族のひとコマ ・ 夫婦",
+        actors:[p.id, sp.id],
+        lines:[
+          { speakerId:null, speakerName:"ナレーション", text:"仕事終わりの広場を、"+name+"と"+sn+"が穏やかな歩幅で連れ立って歩いていた。" },
+          { speakerId:p.id, speakerName:name, text:eventVoiceLine(p, "「あ、{マ}。ちょうど{仲間}と今夜の晩ごはんの相談をしていたところ{断}」", { friend:sn }) },
+          { speakerId:sp.id, speakerName:sn, text:eventVoiceLine(sp, "「戦う日も休む日も、こうして帰る先があるのは本当に幸せなこと{断}」", { friend:name }) }
+        ],
+        choices:[
+          { id:"bless", label:"「お似合いの二人だな、ゆっくり過ごして」", hint:"二人の士気＋5・歩みに記録",
+            reply:[{ speakerId:p.id, speakerName:name, text:eventVoiceLine(p, "「えへへ、ありがとう{マ}。明日も二人で頑張るつもり{断}」") }],
+            effects:{ morale:{ [p.id]:5, [sp.id]:5 }, career:{ [p.id]:sn+"と町の夕暮れを歩き、穏やかな時間を過ごした。" } } },
+          { id:"sweets", label:"「二人分の焼き菓子をお土産に渡す」", hint:"二人の士気＋6・噂を記録",
+            reply:[{ speakerId:sp.id, speakerName:sn, text:eventVoiceLine(sp, "「わあ、気遣いが嬉しい！ 家に帰って二人で分け合う予定{断}」") }],
+            effects:{ morale:{ [p.id]:6, [sp.id]:6 }, rumor:name+"と"+sn+"の仲睦まじい姿が、町のほほえましい名物になっているそうだ。" } }
+        ]
+      };
+    }
+    if (templateId === "pers_parent_child" && extra.child) {
+      const ch = extra.child, cn = familiarName(ch), stage = childStage(ch);
+      return {
+        templateId, kind:"personal", subtype:"family",
+        title:"小さな背中を見つめて",
+        teaser:name+"が"+stage+"の"+cn+"（"+ch.age+"歳）の成長ぶりを目を細めて見守っている。",
+        context:"世代・家族のひとコマ ・ "+cn+"（"+stage+"）",
+        actors:[p.id, ch.id],
+        lines:[
+          { speakerId:null, speakerName:"ナレーション", text:"広場の隅で、"+stage+"になった"+cn+"（"+ch.age+"歳）が冒険者の真似事をして元気に駆けていた。" },
+          { speakerId:p.id, speakerName:name, text:eventVoiceLine(p, "「見てください、{マ}。{子}があんなにしっかり走れるようになって……子どもの成長って本当に早いもの{断}」", { child:cn }) },
+          { speakerId:ch.id, speakerName:cn, text:eventVoiceLine(ch, "「いつか{私}も、みんなみたいに冒険に出るつもり{断}！」") }
+        ],
+        choices:[
+          { id:"praise", label:"「きっと立派な冒険者になるよ」", hint:name+"と"+cn+"の士気上昇・歩みに記録",
+            reply:[{ speakerId:p.id, speakerName:name, text:eventVoiceLine(p, "「その日が来るまで、{私}も胸を張れる背中を見せておきたい気持ち{断}」") }],
+            effects:{ morale:{ [p.id]:6, [ch.id]:5 }, career:{ [p.id]:"成長する我が子"+cn+"の姿を見て、親としての決意を新たにした。" } } },
+          { id:"charm", label:"「小さなお守り（木彫り）を贈る」", hint:"二人の士気上昇・噂を記録",
+            reply:[{ speakerId:ch.id, speakerName:cn, text:eventVoiceLine(ch, "「わあ、大事にする約束{断}！ ありがとう、{マ}！」") }],
+            effects:{ morale:{ [p.id]:5, [ch.id]:6 }, rumor:name+"の子・"+cn+"がギルドマスターから贈られた木彫りのお守りを宝物にしているそうだ。" } }
+        ]
+      };
+    }
+    if (templateId === "pers_heir_pride" && extra.parents?.length) {
+      const parentNames = extra.parents.map(q => familiarName(q)).join("と");
+      const livingParents = extra.parents.filter(q => !q.departure || q.departure.kind === "retired");
+      return {
+        templateId, kind:"personal", subtype:"heir",
+        title:"親の背中を追いかけて",
+        teaser:parentNames+"の子である"+name+"が、ギルドの看板を見上げて決意を新たにしている。",
+        context:"世代の物語 ・ 二世冒険者",
+        actors:[p.id, ...(livingParents[0] ? [livingParents[0].id] : [])],
+        lines:[
+          { speakerId:null, speakerName:"ナレーション", text:"二世冒険者として入団した"+name+"が、ホールの柱に刻まれた古い記録をそっとなぞっていた。" },
+          { speakerId:p.id, speakerName:name, text:eventVoiceLine(p, "「{マ}、ここで"+parentNames+"が戦っていたと思うと、なんだか背筋が伸びる気分{断}。{私}も名に恥じない働きをするつもり{断}」") }
+        ],
+        choices:[
+          { id:"own_path", label:"「親の背中を糧に、君だけの歩みを作ろう」", hint:name+"の士気＋7・親との好感度＋5・歩みに記録",
+            reply:[{ speakerId:p.id, speakerName:name, text:eventVoiceLine(p, "「うん！ {私}なりのやり方で、このギルドの新しい歴史を紡ぐつもり{断}！」") }],
+            effects:{ morale:{ [p.id]:7 }, affinity:livingParents.map(q => [p.id, q.id, 5]), career:{ [p.id]:parentNames+"の歩みを胸に、自分だけの冒険の道を歩むと誓った。" } } },
+          { id:"tell_tale", label:"「ご両親の昔の活躍を語って聞かせる」", hint:name+"の士気＋5・親との好感度＋7",
+            reply:[{ speakerId:p.id, speakerName:name, text:eventVoiceLine(p, "「へえ、そんな一面もあったんだ……！ 今度、家でも詳しく聞いてみる予定{断}」") }],
+            effects:{ morale:{ [p.id]:5 }, affinity:livingParents.map(q => [p.id, q.id, 7]) } }
+        ]
+      };
+    }
+    return null;
+  }
+  function buildUniqueVisitEvent(s, guest) {
+    const def = uniqueVisitDefs[guest.id];
+    if (!def) return null;
+    return {
+      templateId:"visit_" + guest.id,
+      kind:"unique_visit",
+      subtype:"visit",
+      title:def.title,
+      teaser:def.teaser,
+      context:"特別な来訪者 ・ "+safeJobName(guest)+" "+guest.name,
+      actors:[guest.id],
+      lines:def.lines(guest),
+      choices:def.choices(guest)
+    };
+  }
+  function buildUniqueStoryEvent(s, p) {
+    const def = uniqueStoryDefs[p.id];
+    if (!def) return null;
+    const others = inTownRoster(s).filter(q => q.id !== p.id);
+    const partner = others.length ? others[Math.floor(Math.random() * others.length)] : null;
+    return {
+      templateId:"unique_" + p.id,
+      kind:"unique_story",
+      subtype:"unique",
+      title:def.title,
+      teaser:def.teaser,
+      context:safeJobName(p)+" "+p.name+"の固有エピソード",
+      actors:[p.id, ...(partner ? [partner.id] : [])],
+      lines:def.lines(p, partner),
+      choices:def.choices(p, partner)
+    };
+  }
+  const characterEventTemplates = {
+    interaction:["inter_pacing_clash","inter_gear_help","inter_tavern_rumor","inter_lunch_spat","inter_quiet_tea","inter_close_bond","inter_retired_chat"],
+    personal:["pers_worry_consult","pers_goal_ambition","pers_skill_shine","pers_backstory_echo","pers_spouse_evening","pers_parent_child","pers_heir_pride"],
+    unique_visit:Object.keys(uniqueVisitDefs).map(id => "visit_" + id),
+    unique_story:Object.keys(uniqueStoryDefs).map(id => "unique_" + id)
+  };
+  function enqueueCharacterEvent(s, payload, { priority = false } = {}) {
+    if (!payload) return null;
+    const ce = s.characterEvents;
+    const ev = {
+      id:"ce-" + ce.nextId++,
+      week:s.week,
+      status:"pending",
+      ...payload
+    };
+    if (!ce.active) ce.active = ev;
+    else if (priority) {
+      ce.queue.unshift(ce.active);
+      ce.active = ev;
+      if (ce.queue.length > 2) ce.queue.length = 2;
+    } else if (ce.queue.length < 2) {
+      ce.queue.push(ev);
+    } else {
+      return null;
+    }
+    return ev;
+  }
+  function pickCandidateCharacterEvent(s, opts = {}) {
+    const ce = s.characterEvents;
+    const inTown = inTownRoster(s);
+    const recent = tid => !opts.force && ce.seen[tid] && (s.week - ce.seen[tid] < 8);
+    const pending = tid => !opts.force && hasPendingTemplate(ce, tid);
+
+    // Explicit unique_visit request
+    if (opts.kind === "unique_visit" || (opts.templateId && opts.templateId.startsWith("visit_"))) {
+      const gid = opts.actorId || opts.templateId?.slice(6);
+      const guest = visitorList(s).find(p => uniqueGuests[p.id] && (!gid || p.id === gid));
+      return guest ? buildUniqueVisitEvent(s, guest) : null;
+    }
+
+    // Explicit unique_story request or automatic priority for recruited unique members
+    if (opts.kind === "unique_story" || (opts.templateId && opts.templateId.startsWith("unique_"))) {
+      const uid = opts.actorId || opts.templateId?.slice(7);
+      const member = inTown.find(p => uniqueStoryDefs[p.id] && (!uid || p.id === uid) && (opts.force || (!ce.seen["unique_" + p.id] && !hasPendingTemplate(ce, "unique_" + p.id))));
+      return member ? buildUniqueStoryEvent(s, member) : null;
+    }
+
+    // Natural candidate pool
+    const candidates = [];
+
+    // 1. Unseen unique member stories (gentle priority when a unique member is in town)
+    if (!opts.kind) {
+      const unseenUniques = inTown.filter(p => uniqueStoryDefs[p.id] && !ce.seen["unique_" + p.id] && !hasPendingTemplate(ce, "unique_" + p.id));
+      if (unseenUniques.length) {
+        const chosen = unseenUniques[Math.floor(Math.random() * unseenUniques.length)];
+        candidates.push({ weight:5, build:() => buildUniqueStoryEvent(s, chosen) });
+      }
+    }
+
+    // 2. Pair interactions
+    if (!opts.kind || opts.kind === "interaction") {
+      const retired = inTownRetired(s);
+      if (inTown.length >= 2) {
+        const pairs = [];
+        for (let i = 0; i < inTown.length; i++) {
+          for (let j = i + 1; j < inTown.length; j++) pairs.push([inTown[i], inTown[j]]);
+        }
+        const pairPick = (filter = () => true) => {
+          if (opts.actorId && opts.partnerId) {
+            const pa = inTown.find(p => p.id === opts.actorId), pb = inTown.find(p => p.id === opts.partnerId);
+            return pa && pb && pa !== pb ? [pa, pb] : null;
+          }
+          const matching = pairs.filter(([x, y]) => filter(x, y));
+          return matching.length ? matching[Math.floor(Math.random() * matching.length)] : null;
+        };
+        const closePair = pairPick((x, y) => affinity(s, x.id, y.id) >= 40);
+        if (closePair && (!opts.templateId || opts.templateId === "inter_close_bond") && !recent("inter_close_bond") && !pending("inter_close_bond")) {
+          candidates.push({ weight:3, build:() => buildInteractionEvent(s, "inter_close_bond", closePair[0], closePair[1]) });
+        }
+        const contrastPair = pairPick((x, y) => x.trait !== y.trait) || pairPick();
+        if (contrastPair && (!opts.templateId || opts.templateId === "inter_pacing_clash") && !recent("inter_pacing_clash") && !pending("inter_pacing_clash")) {
+          candidates.push({ weight:2.5, build:() => buildInteractionEvent(s, "inter_pacing_clash", contrastPair[0], contrastPair[1]) });
+        }
+        for (const tid of ["inter_gear_help","inter_tavern_rumor","inter_lunch_spat","inter_quiet_tea"]) {
+          if (opts.templateId && opts.templateId !== tid) continue;
+          if (recent(tid) || pending(tid)) continue;
+          const pair = pairPick();
+          if (pair) candidates.push({ weight:2, build:() => buildInteractionEvent(s, tid, pair[0], pair[1]) });
+        }
+      }
+      if (inTown.length >= 1 && retired.length >= 1 && (!opts.templateId || opts.templateId === "inter_retired_chat") && !recent("inter_retired_chat") && !pending("inter_retired_chat")) {
+        const active = (opts.actorId && inTown.find(p => p.id === opts.actorId)) || inTown[Math.floor(Math.random() * inTown.length)];
+        const vet = (opts.partnerId && retired.find(p => p.id === opts.partnerId)) || retired[Math.floor(Math.random() * retired.length)];
+        if (active && vet) candidates.push({ weight:2.5, build:() => buildInteractionEvent(s, "inter_retired_chat", active, vet) });
+      }
+    }
+
+    // 3. Personal & family/generation episodes
+    if (!opts.kind || opts.kind === "personal") {
+      const pickActor = (filter = () => true) => {
+        if (opts.actorId) {
+          const found = inTown.find(p => p.id === opts.actorId);
+          return found && filter(found) ? found : null;
+        }
+        const pool = inTown.filter(filter);
+        return pool.length ? pool[Math.floor(Math.random() * pool.length)] : null;
+      };
+      // Heir episode
+      const heir = pickActor(p => Array.isArray(p.parents) && p.parents.length === 2);
+      if (heir && (!opts.templateId || opts.templateId === "pers_heir_pride") && !recent("pers_heir_pride") && !pending("pers_heir_pride")) {
+        const parents = heir.parents.map(id => knownPerson(s, id)).filter(Boolean);
+        if (parents.length) candidates.push({ weight:3.5, build:() => buildPersonalEvent(s, "pers_heir_pride", heir, { parents }) });
+      }
+      // Parent-child episode
+      if (s.children.length && (!opts.templateId || opts.templateId === "pers_parent_child") && !recent("pers_parent_child") && !pending("pers_parent_child")) {
+        const parentMatches = [];
+        for (const ch of s.children) {
+          for (const pid of ch.parents || []) {
+            const par = inTown.find(p => p.id === pid);
+            if (par && (!opts.actorId || par.id === opts.actorId)) parentMatches.push([par, ch]);
+          }
+        }
+        if (parentMatches.length) {
+          const [par, ch] = parentMatches[Math.floor(Math.random() * parentMatches.length)];
+          candidates.push({ weight:3, build:() => buildPersonalEvent(s, "pers_parent_child", par, { child:ch }) });
+        }
+      }
+      // Spouse episode
+      const married = pickActor(p => {
+        const sp = spouseOf(s, p.id);
+        return sp && homeAdult(s, sp.id);
+      });
+      if (married && (!opts.templateId || opts.templateId === "pers_spouse_evening") && !recent("pers_spouse_evening") && !pending("pers_spouse_evening")) {
+        const sp = spouseOf(s, married.id);
+        candidates.push({ weight:3, build:() => buildPersonalEvent(s, "pers_spouse_evening", married, { spouse:sp }) });
+      }
+      // Regular personal episodes
+      const worryActor = pickActor(p => p.morale <= 60) || pickActor();
+      if (worryActor && (!opts.templateId || opts.templateId === "pers_worry_consult") && !recent("pers_worry_consult") && !pending("pers_worry_consult")) {
+        candidates.push({ weight:2, build:() => buildPersonalEvent(s, "pers_worry_consult", worryActor) });
+      }
+      for (const tid of ["pers_goal_ambition","pers_skill_shine","pers_backstory_echo"]) {
+        if (opts.templateId && opts.templateId !== tid) continue;
+        if (recent(tid) || pending(tid)) continue;
+        const actor = pickActor();
+        if (actor) candidates.push({ weight:2, build:() => buildPersonalEvent(s, tid, actor) });
+      }
+    }
+
+    if (!candidates.length) return null;
+    const total = candidates.reduce((sum, c) => sum + c.weight, 0);
+    let roll = Math.random() * total;
+    for (const c of candidates) {
+      roll -= c.weight;
+      if (roll <= 0) return c.build();
+    }
+    return candidates.at(-1).build();
+  }
+  function triggerCharacterEvent(s, opts = {}) {
+    restoreCharacterEvents(s);
+    const payload = pickCandidateCharacterEvent(s, opts);
+    if (!payload) return null;
+    const ev = enqueueCharacterEvent(s, payload, { priority:!!(opts.priority || opts.force) });
+    if (ev && payload.kind !== "unique_visit") s.characterEvents.lastWeek = s.week;
+    return ev;
+  }
+  function startUniqueVisitEvent(s, guestId) {
+    restoreCharacterEvents(s);
+    const guest = visitorList(s).find(p => p.id === guestId && uniqueGuests[p.id]);
+    check(guest, "現在滞在中の特別な来訪者を選んでください。");
+    const tid = "visit_" + guest.id;
+    const ce = s.characterEvents;
+    if (ce.active?.templateId === tid) return ce.active;
+    const queuedIdx = ce.queue.findIndex(e => e.templateId === tid);
+    if (queuedIdx >= 0) {
+      const [found] = ce.queue.splice(queuedIdx, 1);
+      if (ce.active) ce.queue.unshift(ce.active);
+      ce.active = found;
+      return found;
+    }
+    const payload = buildUniqueVisitEvent(s, guest);
+    return enqueueCharacterEvent(s, payload, { priority:true });
+  }
+  function applyCharacterEventEffects(s, effects, ev) {
+    const applied = [];
+    if (!effects) return applied;
+    const ce = s.characterEvents;
+    if (effects.affinity) {
+      for (const [a, b, delta] of effects.affinity) {
+        if (!a || !b || a === b || !delta) continue;
+        const pa = eventPerson(s, a), pb = eventPerson(s, b);
+        if (!pa || !pb) continue;
+        bondTime(s, a, b, delta);
+        applied.push(familiarName(pa) + "と" + familiarName(pb) + "の好感度 ＋" + delta);
+      }
+    }
+    if (effects.morale) {
+      for (const [id, delta] of Object.entries(effects.morale)) {
+        const p = eventPerson(s, id);
+        if (!p || !delta) continue;
+        p.morale = boundedScore((p.morale ?? 50) + delta);
+        applied.push(familiarName(p) + "の士気 " + (delta > 0 ? "＋" : "−") + Math.abs(delta));
+      }
+    }
+    if (effects.allInTownMorale) {
+      const members = inTownRoster(s);
+      for (const p of members) p.morale = boundedScore(p.morale + effects.allInTownMorale);
+      if (members.length) applied.push("町にいる仲間の士気 ＋" + effects.allInTownMorale);
+    }
+    if (effects.gold) {
+      s.gold += effects.gold;
+      applied.push("ギルド金庫 ＋" + effects.gold + " G");
+    }
+    if (effects.herb) {
+      s.stock.herb += effects.herb;
+      applied.push("薬草 ＋" + effects.herb);
+    }
+    if (effects.ore) {
+      s.stock.ore += effects.ore;
+      applied.push("鉱石 ＋" + effects.ore);
+    }
+    if (effects.visitBonus) {
+      for (const [gid, bonus] of Object.entries(effects.visitBonus)) {
+        ce.visitBonus[gid] = Math.max(ce.visitBonus[gid] || 0, bonus);
+        const guest = eventPerson(s, gid);
+        applied.push((guest ? guest.name : gid) + "との契約交渉評価 ＋" + bonus);
+      }
+    }
+    if (effects.rumor) {
+      ce.rumors.unshift({ week:s.week, title:ev.title, text:effects.rumor, eventId:ev.id });
+      if (ce.rumors.length > 20) ce.rumors.length = 20;
+      applied.push("町のうわさに記録");
+    }
+    if (effects.career) {
+      for (const [id, msg] of Object.entries(effects.career)) {
+        const p = eventPerson(s, id);
+        if (p && msg) record(p, s.week, msg, { charEvent:ev.templateId });
+      }
+    }
+    return applied;
+  }
+  function takePendingEvent(ce, eventId) {
+    if (ce.active && (!eventId || ce.active.id === eventId)) {
+      const ev = ce.active;
+      ce.active = ce.queue.shift() || null;
+      return ev;
+    }
+    const idx = ce.queue.findIndex(e => e.id === eventId);
+    if (idx >= 0) return ce.queue.splice(idx, 1)[0];
+    return null;
+  }
+  function resolveCharacterEvent(s, eventId, choiceId = null) {
+    restoreCharacterEvents(s);
+    const ce = s.characterEvents;
+    const target = (ce.active && (!eventId || ce.active.id === eventId))
+      ? ce.active
+      : ce.queue.find(e => e.id === eventId);
+    check(target, "対象のキャライベントが見つかりません。");
+    let chosen = null, replyLines = [], effects = null;
+    if (target.choices?.length) {
+      chosen = target.choices.find(c => c.id === choiceId);
+      check(chosen, "選択肢を選んでください。");
+      replyLines = chosen.reply || [];
+      effects = chosen.effects || null;
+    } else {
+      replyLines = target.ackReply?.text ? [{ speakerId:null, speakerName:"ナレーション", text:target.ackReply.text }] : [];
+      effects = target.ackReply?.effects || null;
+    }
+    takePendingEvent(ce, target.id);
+    const effectsText = applyCharacterEventEffects(s, effects, target);
+    ce.seen[target.templateId] = s.week;
+    const recordEntry = {
+      id:target.id,
+      templateId:target.templateId,
+      kind:target.kind,
+      subtype:target.subtype,
+      week:target.week,
+      resolvedWeek:s.week,
+      title:target.title,
+      context:target.context,
+      actors:target.actors,
+      lines:target.lines,
+      choiceId:chosen?.id || "ack",
+      choiceLabel:chosen?.label || "見届ける",
+      replyLines,
+      effectsText,
+      status:"resolved"
+    };
+    ce.history.unshift(recordEntry);
+    if (ce.history.length > 60) ce.history.length = 60;
+    return recordEntry;
+  }
+  function skipCharacterEvent(s, eventId) {
+    restoreCharacterEvents(s);
+    const ce = s.characterEvents;
+    const ev = takePendingEvent(ce, eventId);
+    check(ev, "スキップするキャライベントが見つかりません。");
+    if (ev.kind === "unique_story") ce.seen[ev.templateId] = s.week;
+    const entry = {
+      id:ev.id,
+      templateId:ev.templateId,
+      kind:ev.kind,
+      subtype:ev.subtype,
+      week:ev.week,
+      resolvedWeek:s.week,
+      title:ev.title,
+      context:ev.context,
+      actors:ev.actors,
+      lines:ev.lines,
+      choiceId:null,
+      choiceLabel:"スキップ",
+      replyLines:[],
+      effectsText:[],
+      status:"skipped"
+    };
+    ce.history.unshift(entry);
+    if (ce.history.length > 60) ce.history.length = 60;
+    return entry;
+  }
+  function advanceCharacterEvents(s) {
+    restoreCharacterEvents(s);
+    const ce = s.characterEvents;
+    // Prune stale unique_visit events if that visitor is no longer in town.
+    const validVisit = ev => ev.kind !== "unique_visit" || s.visitors.includes(ev.actors?.[0]);
+    ce.queue = ce.queue.filter(validVisit);
+    if (ce.active && !validVisit(ce.active)) ce.active = ce.queue.shift() || null;
+
+    const cfg = characterEventRates[ce.rate] || characterEventRates.quiet;
+    if (ce.rate === "off") return null;
+
+    // Queue arrival story for a visiting unique guest if not yet seen/pending.
+    for (const gid of s.visitors) {
+      if (!uniqueVisitDefs[gid]) continue;
+      const tid = "visit_" + gid;
+      if (ce.seen[tid] || hasPendingTemplate(ce, tid)) continue;
+      const guest = s.registry.find(p => p.id === gid);
+      if (guest) enqueueCharacterEvent(s, buildUniqueVisitEvent(s, guest));
+    }
+
+    // Regular character events: modest cadence, quiet in week 1, never during active raids, no piling up.
+    if (s.week < 2 || s.raids?.active) return null;
+    if (ce.active && ce.queue.length >= 1) return null;
+    const since = s.week - (ce.lastWeek || 0);
+    if (since < cfg.cooldown) return null;
+    if (since < cfg.maxDry && Math.random() >= cfg.chance) return null;
+    return triggerCharacterEvent(s);
+  }
+  function activeCharacterEvent(s) {
+    return s.characterEvents?.active || null;
+  }
+  function characterEventSummary(s) {
+    const ce = s.characterEvents || { rate:"quiet", active:null, queue:[], history:[], rumors:[] };
+    return {
+      rate:ce.rate,
+      active:ce.active,
+      queueCount:ce.queue.length,
+      pendingCount:(ce.active ? 1 : 0) + ce.queue.length,
+      historyCount:ce.history.length,
+      rumorCount:ce.rumors.length,
+      recentHistory:ce.history.slice(0, 12),
+      rumors:ce.rumors.slice(0, 10)
+    };
+  }
   function startWeek(s) {
     // Town work covers base wages. The guild still owes contractual allowances.
     const allowances = wagesQuoted(s) ? 0 : weeklyAllowances(s);
@@ -4010,8 +7262,12 @@ const Guild = (() => {
     s.unlocked = s.history.length > 0;
     checkGuildPromotion(s);
     progressRepairs(s);
+    advanceTerritories(s);
+    advanceForts(s);
+    advanceMonsterEvents(s);
     forecastIfDue(s);
     welcomeVisitors(s);
+    advanceCharacterEvents(s);
     for (const team of parties(s)) {
       if (team.phase === "explore") continue;
       team.phase = "prep"; team.trip = null;
@@ -4036,6 +7292,10 @@ const Guild = (() => {
     orderQuote, placeOrder, wearOrder, outfittedStat, emergencyParty, maxParties, parties, partyNumber, anyAway, weekStarted, unlockCost, unlockParty, restore, reportFor, postedQuests, claimed, awayMember, plots, plotForSite, buildings, buildingCatalog, commercialBuildings, tourismReport, townPrice, build, townTotals, facilityTotals, facilityEffects, facilityEffectText, moraleMultiplier, jobs, traits, policies, items, quests, nodes, enemy, tones, initial, person, stat, recruit, hireCost,
     payroll, weeklyWage, weeklyAllowances, hireStatus, offerPrice, available, damage, speak, chatterLine, chatterRates, formalName, familiarName, nameLimits, setCharacterNames, setQuest, configure, saveFormation, reservedBy, waitsForReturn, hire, register, estimate, depart, step, choices, reply,
     returnHome, sell, donate, buy, equip, nextWeek, emblemShapes, emblemSymbols, emblemFrames, validEmblemImage, setProfile, maxTributeRate,
+    monsterFactions, territoryStatuses, territoryDefs, subjugationTiers, territorySnapshot, scoutAptitude, territoryScoutCandidates, dispatchScout, subjugationQuote, issueSubjugationQuest, cancelSubjugationQuest, subjugationPartyStatus, dispatchSubjugationParty, advanceTerritories,
+    dungeonGrowthStages, emergentDungeonTemplates, getDungeon, allDungeonIds, dungeonInfo, dungeonGrowthStage, worldThreatStage, startMonsterApproach, spawnEmergentDungeon, growDungeon, triggerHyakkiYagyo, interceptApproachStatus, interceptApproach, advanceMonsterEvents, monsterEventSummary,
+    fortLevels, fortSites, fortOfMember, isGarrisoned, fortBuildCost, fortBuildQuote, buildFort, fortUpgradeQuote, upgradeFort, fortRepairQuote, repairFort, dismantleFort, fortAssignCandidates, assignToFort, recallFromFort, fortUpkeep, fortPower, fortSnapshot, fortSummary, fortEngageApproach, advanceForts,
+    characterEventRates, characterEventKinds, characterEventTemplates, setCharacterEventRate, activeCharacterEvent, characterEventSummary, triggerCharacterEvent, startUniqueVisitEvent, resolveCharacterEvent, skipCharacterEvent, advanceCharacterEvents,
     nextDay:nextWeek, dayStarted:weekStarted, dayMillis:weekMillis };
 })();
 if (typeof module !== "undefined" && module.exports) module.exports = Guild;
